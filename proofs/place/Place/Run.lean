@@ -208,12 +208,13 @@ structure Trust (pl : Plan) (w : World) : Prop where
     (w.step i).op.touches q = false
 
 /-- The recorded facts were true when the jail was made: where a path resolves to something there,
-reached without a link, bubblewrap bound that; what is missing named nothing; what is a file is. -/
+reached without a link, bubblewrap bound that; what is missing named nothing; what is a file or a
+device node has nothing below it. -/
 structure FactsHold (pl : Plan) (w : World) : Prop where
   resolved : ∀ q t, (q, t) ∈ pl.facts.resolutions → pl.facts.present t = true →
     ∃ o, w.fs 0 t = some o ∧ w.capture q = some o
   missing : ∀ q, pl.facts.kind? q = some .missing → w.fs 0 q = none
-  file : ∀ q o, pl.facts.kind? q = some .file → w.fs 0 q = some o → w.file o = true
+  leaf : ∀ q o, pl.facts.leaf q = true → w.fs 0 q = some o → w.file o = true
 
 /-- The host has moved on from the name a bind on the empty root was made from: the bind shows
 the object it captured, wherever that is now. Only for one exec; never wider than the grants. -/
@@ -530,14 +531,14 @@ theorem missing_base_empty {pl : Plan} (hsits : pl.sits = true) (hfooted : pl.fo
     rw [hQ, hQP] at hnv
     simp [isViewAt, Mount.isView, hs] at hnv
 
-/-- Below a bind of a file, that bind is the nearest mount. -/
+/-- Below a bind of a file or a device node, that bind is the nearest mount. -/
 theorem leaf_nearest {pl : Plan} (hsits : pl.sits = true) {p : Path} (hb : pl.jail.belowLeaf p = true) :
     ∃ l ∈ pl.made, nearest pl.made p = some l ∧ l.source.isBind = true
-      ∧ pl.facts.kind? l.leads = some .file ∧ l.path ≠ p ∧ prefixOf l.path p = true := by
+      ∧ pl.facts.leaf l.leads = true ∧ l.path ≠ p ∧ prefixOf l.path p = true := by
   obtain ⟨_, _, hord⟩ := sits_parts hsits
   unfold Jail.belowLeaf at hb
   obtain ⟨e, he, hep⟩ := List.any_eq_true.1 hb
-  simp only [Plan.jail, Plan.leafMounts, List.mem_map, List.mem_filter, Bool.and_eq_true, beq_iff_eq] at he
+  simp only [Plan.jail, Plan.leafMounts, List.mem_map, List.mem_filter, Bool.and_eq_true] at he
   obtain ⟨l, ⟨hl, ⟨hbind, hfile⟩, halone⟩, rfl⟩ := he
   simp only [Bool.and_eq_true, bne_iff_ne, ne_eq] at hep
   obtain ⟨hlp, hne⟩ := hep
@@ -745,13 +746,13 @@ theorem bind_shows {M : Matcher} {pl : Plan} {w : World} {i : Nat} {p : Path} {m
   rw [hcap, Option.bind_some, hdrop] at hseen
   rw [hdrop] at hnamed
   have hstate := state_at (i := i) hwf hj hsits hk ht p
-  -- below a file, nothing shows
+  -- below a file or a device node, nothing shows
   have leaf_none : pl.jail.belowLeaf p = true → pl.content M w i p = none := by
     intro hleaf
-    obtain ⟨l, _, hnl, _, hlfile, hlne, _⟩ := leaf_nearest hsits hleaf
+    obtain ⟨l, _, hnl, _, hlleaf, hlne, _⟩ := leaf_nearest hsits hleaf
     rw [hn] at hnl
     cases hnl
-    have hfo := hf.file m.leads o hlfile h0
+    have hfo := hf.leaf m.leads o hlleaf h0
     have hs : s ≠ [] := fun h => hlne (by rw [hps, h, List.append_nil])
     rw [hseen]
     exact hk.leaf i o s hfo hs
@@ -840,7 +841,7 @@ theorem run_sound {M : Matcher} {pl : Plan} {w : World} (hwf : WellFormed M pl.l
     (i : Nat) (p : Path) :
     Shows pl w i p ((pl.jailAt w i).built M p) (pl.jail.meaning M p) (pl.content M w i p) (pl.named w i p) := by
   simp only [Plan.check, Bool.and_eq_true] at hc
-  obtain ⟨⟨⟨⟨hj, hsits⟩, hfooted⟩, hroot⟩, _⟩ := hc
+  obtain ⟨⟨⟨⟨⟨hj, hsits⟩, hfooted⟩, hroot⟩, _⟩, _⟩ := hc
   have hstate := state_at (i := i) hwf hj hsits hk ht p
   rcases nearest_live (i := i) (p := p) hsits hk ht with ⟨hl, hn⟩ | ⟨m, hn, _, hl⟩ | ⟨m, v, hn, _, hl, hv, _⟩
   · -- no mount at or above p: the base

@@ -79,6 +79,11 @@ class TestBubblewrapPolicy(unittest.TestCase):
         got = self.mounts(Bind(P("/tmp"), Access.READ_ONLY), link=Link(P("/r"), scratch=P("/tmp/s")))
         self.assertEqual(got, ["--ro-bind-try", "/tmp", "/tmp", "--bind-try", "/tmp/s", "/tmp/s"])
 
+    def test_a_device_node_is_bound_with_devices_allowed(self) -> None:
+        # a plain bind is nodev; the node was seen by the placer, so its bind is not a -try
+        got = self.mounts(Bind(P("/usr"), Access.READ_ONLY), Bind(P("/dev/nvidia0"), Access.DEVICE))
+        self.assertEqual(got, ["--ro-bind-try", "/usr", "/usr", "--dev-bind", "/dev/nvidia0", "/dev/nvidia0"])
+
     def test_a_view_is_bound_from_its_mountpoint_and_a_bind_laid_back_over_it(self) -> None:
         view = Serve(P("/r"), (), P("/r"))
         got = self.mounts(Bind(P("/usr"), Access.READ_ONLY), Served(view, Access.WRITABLE), Bind(P("/r/src"), Access.READ_ONLY),

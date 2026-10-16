@@ -17,7 +17,7 @@ from certorail.sandbox.grants import Access, Grant, Narrowing, Process, Restrict
 from certorail.sandbox.place import (
     Bind, BwrapPlan, EmptyBase, HostBase, LiteralRule, Placed, RegexRule, Rule, SeatbeltPlan, Serve, SubpathRule,
 )
-from certorail.sandbox.tree import Own, Through, flatten
+from certorail.sandbox.tree import Device, Own, Through, flatten
 
 __all__ = ["Link", "bwrap_command", "seatbelt_profile"]
 
@@ -68,6 +68,9 @@ def bwrap_command(
             case Own():
                 # skipped where the host has nothing: a missing path covers nothing
                 argv += ["--bind-try" if writable else "--ro-bind-try", str(mount.path), str(mount.path)]
+            case Device():
+                # a plain bind is nodev; the placer saw the node, so a missing one is an error
+                argv += ["--dev-bind", str(mount.path), str(mount.path)]
             case Through(view=view, rel=rel):
                 argv += ["--bind" if writable else "--ro-bind", str(mountpoints[view] / rel), str(mount.path)]
     if isinstance(plan.base, EmptyBase):
@@ -102,10 +105,10 @@ def _lines(rule: Rule) -> list[str]:
     itself (measured on a Mac, 2026-09-22)."""
     f = _filter(rule)
     match rule.effect:
-        case Grant(access=Access.WRITABLE):
-            return [f"(allow file-read-data file-write* {f})"]
-        case Grant():
+        case Grant(access=Access.READ_ONLY):
             return [f"(allow file-read-data {f})", f"(deny file-write* {f})"]  # a grant sets its access
+        case Grant():
+            return [f"(allow file-read-data file-write* {f})"]
         case Restriction(narrowing=Narrowing.NO_WRITE):
             return [f"(deny file-write* {f})"]
         case Restriction():

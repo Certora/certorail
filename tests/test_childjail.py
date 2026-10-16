@@ -403,7 +403,12 @@ class TestGrants(unittest.TestCase):
         self.assertEqual(problems('exec.view = "policy"\nexec.mount-read = ["/srv/keys/**"]\nexec.mount-write = [".git/**"]'), [])
         self.assertEqual(
             problems('exec.mount-read = ["/srv/keys/**"]'),
-            ['program[0].exec: mount-read / mount-write widen the policy view: they need view = "policy"'],
+            ['program[0].exec: mount-read / mount-write / devices widen the policy view: they need view = "policy"'],
+        )
+        self.assertEqual(problems('exec.view = "policy"\nexec.devices = ["/dev/<nvidia.*>", "/dev/nvidiactl"]'), [])
+        self.assertEqual(
+            problems('exec.devices = ["/dev/nvidiactl"]'),
+            ['program[0].exec: mount-read / mount-write / devices widen the policy view: they need view = "policy"'],
         )
         self.assertEqual(
             problems('write-fs = false\nexec.view = "policy"\nexec.mount-write = [".git/**"]'),

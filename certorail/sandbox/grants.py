@@ -63,12 +63,15 @@ type Region = LiteralRegion | Pattern
 class Access(enum.Enum):
     READ_ONLY = "read-only"
     WRITABLE = "writable"
+    #: a device node, writable and opened as a device (``exec.devices``): what a plain bind,
+    #: which is ``nodev``, cannot give. Its meaning is writable; the difference is the mount.
+    DEVICE = "device"
 
 
 @dataclass(frozen=True)
 class Grant:
     """The region exists, with *access*. *stable*: nothing replaces it during a run (the
-    toolchain, the interpreter's world)."""
+    toolchain, the interpreter's world; a device node)."""
 
     access: Access
     stable: bool = False
@@ -198,11 +201,11 @@ def says(effect: Grant | Restriction) -> Access | Narrowing:
 
 
 def after(state: State, word: Access | Narrowing) -> State:
-    """*state*, once a layer saying *word* covers the path: a grant sets its access; ``NO_WRITE``
-    turns writable into read-only; ``HIDDEN`` turns anything present into hidden. Neither
-    restriction makes an absent path appear."""
+    """*state*, once a layer saying *word* covers the path: a grant sets its access (a device is
+    writable); ``NO_WRITE`` turns writable into read-only; ``HIDDEN`` turns anything present into
+    hidden. Neither restriction makes an absent path appear."""
     match word:
-        case Access.WRITABLE:
+        case Access.WRITABLE | Access.DEVICE:
             return State.WRITABLE
         case Access.READ_ONLY:
             return State.READ_ONLY

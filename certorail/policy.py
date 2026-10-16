@@ -334,9 +334,11 @@ class Validation:
     spawn: bool = True
     view: View = View.HOST
     # under the policy view: what the evaluator sees beyond the policy's filesystem section
-    # (``exec.mount-read`` / ``exec.mount-write``); the analysis never consults them
+    # (``exec.mount-read`` / ``exec.mount-write``) and the device nodes it opens as devices
+    # (``exec.devices``); the analysis never consults them
     mount_read: tuple[LocationFact, ...] = ()
     mount_write: tuple[LocationFact, ...] = ()
+    devices: tuple[LocationFact, ...] = ()
     # the sha256 the declaring document pinned its evaluator to; verified against
     # the bytes captured at load. None: unpinned
     pin: str | None = None
@@ -379,6 +381,7 @@ def validation(
     view: View = View.HOST,
     mount_read: Iterable[Where] = (),
     mount_write: Iterable[Where] = (),
+    devices: Iterable[Where] = (),
     pin: str | None = None,
     evaluator: bytes | None = None,
     lift_read: Iterable[Where] = (),
@@ -429,7 +432,7 @@ def validation(
             f"validation {name!r}: a check that does not care about its cwd cannot establish "
             "atoms on cwd"
         )
-    mounts = _mounts(name, view, write_fs, mount_read, mount_write)
+    mounts = _mounts(name, view, write_fs, mount_read, mount_write, devices)
     lifts = _lifts(name, write_fs, lift_read, lift_write)
     return Validation(
         ValidationName(name), params_t, argv_t, None if cwd is None else _one_or_many(cwd), est,
@@ -452,30 +455,33 @@ def _lifts(
 
 def reexec[R: Program | Validation](
     rule: R, *, env: Iterable[str | Mapping[str, str]] | None, spawn: bool, view: View,
-    mount_read: Iterable[Where], mount_write: Iterable[Where], lift_read: Iterable[Where], lift_write: Iterable[Where],
+    mount_read: Iterable[Where], mount_write: Iterable[Where], devices: Iterable[Where],
+    lift_read: Iterable[Where], lift_write: Iterable[Where],
 ) -> R:
     """*rule* with its ``exec`` table replaced whole (an ``[[edit]]``): checked as
     the constructors check a table written in place, and nothing else about the rule changed."""
-    reads, writes = _mounts(rule.name, view, rule.write_fs, mount_read, mount_write)
+    reads, writes, nodes = _mounts(rule.name, view, rule.write_fs, mount_read, mount_write, devices)
     lifted_reads, lifted_writes = _lifts(rule.name, rule.write_fs, lift_read, lift_write)
     return replace(
-        rule, env=_env(env), spawn=spawn, view=view, mount_read=reads, mount_write=writes,
+        rule, env=_env(env), spawn=spawn, view=view, mount_read=reads, mount_write=writes, devices=nodes,
         lift_read=lifted_reads, lift_write=lifted_writes,
     )
 
 
 def _mounts(
     name: str, view: View, write_fs: bool, mount_read: Iterable[Where], mount_write: Iterable[Where],
-) -> tuple[tuple[LocationFact, ...], tuple[LocationFact, ...]]:
+    devices: Iterable[Where] = (),
+) -> tuple[tuple[LocationFact, ...], tuple[LocationFact, ...], tuple[LocationFact, ...]]:
     """A grant's view additions, checked: they widen the policy view, so they need it, and a
     writable addition needs the filesystem medium (the schema says the same for documents; the
-    constructors are the object model and hold the rule themselves)."""
-    reads, writes = _locations(mount_read), _locations(mount_write)
-    if (reads or writes) and view is not View.POLICY:
-        raise ValueError(f"{name!r}: mount-read / mount-write widen the policy view: they need view = policy")
+    constructors are the object model and hold the rule themselves). A device is read-write or
+    nothing and is not the filesystem, so ``devices`` needs no medium."""
+    reads, writes, nodes = _locations(mount_read), _locations(mount_write), _locations(devices)
+    if (reads or writes or nodes) and view is not View.POLICY:
+        raise ValueError(f"{name!r}: mount-read / mount-write / devices widen the policy view: they need view = policy")
     if writes and not write_fs:
         raise ValueError(f"{name!r}: mount-write with write-fs = false: nothing it mounts could be written")
-    return reads, writes
+    return reads, writes, nodes
 
 
 # ---------------------------------------------------------------------------
@@ -518,9 +524,11 @@ class Program:
     spawn: bool = True
     view: View = View.HOST
     # under the policy view: what the tool sees beyond the policy's filesystem section
-    # (``exec.mount-read`` / ``exec.mount-write``); the analysis never consults them
+    # (``exec.mount-read`` / ``exec.mount-write``) and the device nodes it opens as devices
+    # (``exec.devices``); the analysis never consults them
     mount_read: tuple[LocationFact, ...] = ()
     mount_write: tuple[LocationFact, ...] = ()
+    devices: tuple[LocationFact, ...] = ()
     # the machine's redlines this tool is let past (``exec.lift-read`` / ``lift-write``):
     # a root policy's statement, never a ruleset's; the analysis never consults them
     lift_read: tuple[LocationFact, ...] = ()
@@ -575,6 +583,7 @@ def program(
     view: View = View.HOST,
     mount_read: Iterable[Where] = (),
     mount_write: Iterable[Where] = (),
+    devices: Iterable[Where] = (),
     lift_read: Iterable[Where] = (),
     lift_write: Iterable[Where] = (),
 ) -> Program:
@@ -649,7 +658,7 @@ def program(
         _env(env),
         spawn,
         view,
-        *_mounts(name, view, write_fs, mount_read, mount_write),
+        *_mounts(name, view, write_fs, mount_read, mount_write, devices),
         *_lifts(name, write_fs, lift_read, lift_write),
     )
 
@@ -1263,11 +1272,12 @@ class Policy:
             (f"{' '.join(r.leading_words) if isinstance(r, Program) else r.name} {kind}", locs)
             for r in (*progs, *vals)
             for kind, locs in (
-                ("mount-read", r.mount_read), ("mount-write", r.mount_write),
+                ("mount-read", r.mount_read), ("mount-write", r.mount_write), ("devices", r.devices),
                 ("lift-read", r.lift_read), ("lift-write", r.lift_write),
             )
         ] + [
             ("[system.exec] mount-read", system.additions.read), ("[system.exec] mount-write", system.additions.write),
+            ("[system.exec] devices", system.additions.device),
             ("[system.exec] lift-read", system.lifts.read), ("[system.exec] lift-write", system.lifts.write),
         ]
         for what, locs in jailed:

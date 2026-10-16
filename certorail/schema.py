@@ -498,21 +498,24 @@ class ExecViewDecl(_Table):
     """What a process sees of the filesystem -- the half of ``exec`` a grant's tool and the
     certorail process itself share: ``view`` (``"host"``, the host's whole filesystem, or
     ``"policy"``, only what the policy's filesystem section grants); under the policy view, what
-    the process sees beyond the section, mounted read-only or writable; and in either view, the
-    machine's redlines it is let past (``lift-read``, readable and read-only; ``lift-write``,
-    writable), in a root policy only. The analysis never reads these: they shape a process's
-    world, not the program's names."""
+    the process sees beyond the section, mounted read-only or writable, and the device nodes it
+    opens as devices (``devices``: paths, or patterns over the names in a directory, such as
+    ``/dev/<nvidia.*>``; a plain mount gives no device); and in either view, the machine's
+    redlines it is let past (``lift-read``, readable and read-only; ``lift-write``, writable), in
+    a root policy only. The analysis never reads these: they shape a process's world, not the
+    program's names."""
 
     view: Literal["host", "policy"] = "host"
     mount_read: Locations | None = None
     mount_write: Locations | None = None
+    devices: Locations | None = None
     lift_read: Locations | None = None
     lift_write: Locations | None = None
 
     @model_validator(mode="after")
     def _mounts_need_the_view(self) -> "ExecViewDecl":
-        if self.view != "policy" and (self.mount_read is not None or self.mount_write is not None):
-            raise ValueError('mount-read / mount-write widen the policy view: they need view = "policy"')
+        if self.view != "policy" and (self.mount_read is not None or self.mount_write is not None or self.devices is not None):
+            raise ValueError('mount-read / mount-write / devices widen the policy view: they need view = "policy"')
         return self
 
 
@@ -822,6 +825,7 @@ class EditExecDecl(_Table):
     env: Annotated[list[str | dict[str, str]], BeforeValidator(_listed)] | None = None
     mount_read: Locations | None = None
     mount_write: Locations | None = None
+    devices: Locations | None = None
     lift_read: Locations | None = None
     lift_write: Locations | None = None
 

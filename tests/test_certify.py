@@ -9,7 +9,7 @@ from certorail.locations import parse_location
 from certorail.sandbox.certify import Certified, Native, Refused, document, locate, stability
 from certorail.sandbox.facts import Recorded
 from certorail.sandbox.grants import (
-    Access, Grant, HostGrants, Layer, Lifetime, Narrowing, Pattern, PolicyGrants, Restriction, within,
+    Access, Grant, HostGrants, Layer, Lifetime, Narrowing, Pattern, PolicyGrants, Restriction, Subtree, within,
 )
 from certorail.sandbox.place import Bind, BwrapPlan, EmptyBase, place_bubblewrap
 from certorail.world import Selector, Stable
@@ -100,6 +100,25 @@ class TestVerdicts(unittest.TestCase):
         [verdict] = checker().certify([document(g, wrong, recorded)])
         assert isinstance(verdict, Refused), verdict
         self.assertIn("at /r/src the jail is writable, and the grants make it read-only", verdict.reasons)
+
+    def test_a_device_is_listed_held_and_certified(self) -> None:
+        fs = FakeFS(dirs=("/usr", "/r/src"), files=("/dev/README",), devices=("/dev/nvidia0",))
+        node = Layer(Subtree(P("/dev/nvidia0")), Grant(Access.DEVICE, stable=True), Say("device"))
+        g = PolicyGrants((grant("/usr", stable=True), grant("/r/src"), node), Lifetime.RUN, PROCESS, P("/r"), workdir=P("/r"))
+        result = placed(g, fs)
+        assert result is not None
+        doc = document(g, *result)
+        self.assertEqual(doc["devices"], ["/dev/nvidia0"])
+        self.assertIn(["/dev/nvidia0", "device"], doc["facts"]["kinds"])
+        self.assertIn("/dev/nvidia0", doc["stability"]["subtrees"])   # a whole run binds it: nothing outside replaces a node
+        self.assertEqual({"grant": "device"}, {k: v for k, v in doc["layers"][2].items() if k != "region"})
+        self.assertEqual(checker().certify([doc]), [Certified()])
+        # a file opened as a device, whatever the placer said: obligation 8
+        wrong = BwrapPlan(EmptyBase(), (Bind(P("/dev/README"), Access.DEVICE),))
+        text = Layer(Subtree(P("/dev/README")), Grant(Access.DEVICE, stable=True), Say("device"))
+        [verdict] = checker().certify([document(PolicyGrants((text,), Lifetime.EXEC, PROCESS, P("/r")), wrong, Recorded(fs))])
+        assert isinstance(verdict, Refused), verdict
+        self.assertTrue(any("opened as a device" in reason for reason in verdict.reasons), verdict.reasons)
 
 
 class TestFuzzedPlansAreCertified(unittest.TestCase):

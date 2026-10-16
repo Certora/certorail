@@ -24,8 +24,9 @@ def topsStable : Stability := ⟨[], [[]], [], []⟩
 def dirs (ps : List Path) : Facts := ⟨ps.map (·, .directory), ps.map fun p => (p, p)⟩
 
 def plan (base : Base) (layers : List Layer) (views : List View) (mounts : List Mount)
-    (facts : Facts) (lifetime : Lifetime := .exec) (stability : Stability := nothingStable) : Plan :=
-  ⟨base, layers, views, mounts, lifetime, stability, facts⟩
+    (facts : Facts) (lifetime : Lifetime := .exec) (stability : Stability := nothingStable)
+    (devices : List Path := []) : Plan :=
+  ⟨base, layers, views, mounts, devices, lifetime, stability, facts⟩
 
 def ro : Access := .readOnly
 def rw : Access := .writable
@@ -195,6 +196,20 @@ def outOfOrder : Plan :=
     [⟨["foo", "x"], .writable, .own⟩, ⟨["foo"], .readOnly, .own⟩]
     (dirs [["foo"], ["foo", "x"]])
 
+def nvidia : Path := ["dev", "nvidia0"]
+
+/-- A device grant: `/dev/nvidia0`, a device node per the facts, bound writable on the empty root
+and opened as a device. For a whole run it must also be held: a stable grant's subtree. -/
+def deviceBind (kind : Kind := .device) (lifetime : Lifetime := .exec) (stability : Stability := nothingStable) : Plan :=
+  plan .empty [⟨.subtree nvidia, .grant rw⟩] [] [⟨nvidia, .writable, .own⟩]
+    ⟨[(nvidia, kind)], [(nvidia, nvidia)]⟩ (lifetime := lifetime) (stability := stability) (devices := [nvidia])
+
+/-- The node opened as a device nested in a bind of `/dev`: no footing on the empty root. -/
+def deviceInBind : Plan :=
+  plan .empty [⟨.subtree ["dev"], .grant ro⟩, ⟨.subtree nvidia, .grant rw⟩] []
+    [⟨["dev"], .readOnly, .own⟩, ⟨nvidia, .writable, .own⟩]
+    ⟨[(["dev"], .directory), (nvidia, .device)], [(["dev"], ["dev"]), (nvidia, nvidia)]⟩ (devices := [nvidia])
+
 def cases : List (String × Plan × Bool) :=
   [("corrected: a view per grant around the pattern", corrected, true),
    ("the same, nothing fixed for the daemons to stand on", corrected nothingStable, false),
@@ -223,7 +238,12 @@ def cases : List (String × Plan × Bool) :=
    ("a grant through a link, under another bind", aliasUnderBind, false),
    ("a bind of a path never read", unrecorded, false),
    ("a bind of a path reached through a link", throughLink, false),
-   ("a mount before its ancestor", outOfOrder, false)]
+   ("a mount before its ancestor", outOfOrder, false),
+   ("a device node opened as a device", deviceBind, true),
+   ("the same, for a whole run, the node held", deviceBind .device .run ⟨[], [], [], [nvidia]⟩, true),
+   ("the same, for a whole run, nothing held", deviceBind .device .run, false),
+   ("a file opened as a device", deviceBind .file, false),
+   ("a device nested in a bind", deviceInBind, false)]
 
 def main : IO UInt32 := do
   let mut failed := 0

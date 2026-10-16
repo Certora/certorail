@@ -138,6 +138,7 @@ def jail_line(rule: Program | Validation) -> str | None:
         parts.append("sees only what the policy grants (the filesystem section as mounts)")
         extras = [f"{pretty_location(loc)} (read)" for loc in rule.mount_read]
         extras += [f"{pretty_location(loc)} (write)" for loc in rule.mount_write]
+        extras += [f"{pretty_location(loc)} (device)" for loc in rule.devices]
         if extras:
             parts.append("also sees: " + ", ".join(extras))
     if j.env is not None:

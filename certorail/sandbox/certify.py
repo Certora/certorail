@@ -4,9 +4,10 @@ jail's life, what the grants mean of what is there then (``Place.run_sound``). T
 free to change: a plan it gets wrong is refused, never run.
 
 What the checker is handed (``document``): the grants; the plan's views and its mounts, flattened
-as bubblewrap makes them; how long the jail lives; the names nothing replaces while it does
-(``stability``); and the facts the placement read -- asked here, through the same record, of every
-mount's path too, so that each spawn asks them again (``Recorded.changed``).
+as bubblewrap makes them, and which of them are device nodes opened as devices; how long the jail
+lives; the names nothing replaces while it does (``stability``); and the facts the placement read
+-- asked here, through the same record, of every mount's path too, so that each spawn asks them
+again (``Recorded.changed``).
 
 It runs as a native executable in a jail of its own (``Native``): bubblewrap holding the binary,
 its loader and the libraries it names, and bubblewrap's minimal ``/dev`` -- no other file, no
@@ -28,11 +29,11 @@ from certorail.locations import encode_location
 from certorail.native import Unavailable, loader_binds
 from certorail.sandbox.facts import Kind, Recorded
 from certorail.sandbox.grants import (
-    Exactly, Grant, Grants, HostGrants, Layer, Lifetime, Pattern, PolicyGrants, Region, Restriction, Subtree,
+    Access, Exactly, Grant, Grants, HostGrants, Layer, Lifetime, Pattern, PolicyGrants, Region, Restriction, Subtree,
 )
-from certorail.sandbox.place import BwrapPlan, EmptyBase, HostBase, Serve, region_tops
+from certorail.sandbox.place import BwrapPlan, EmptyBase, HostBase, Serve, device_nodes, region_tops, resolve_devices
 from certorail.sandbox.stable import expand
-from certorail.sandbox.tree import Own, Through, flatten
+from certorail.sandbox.tree import Device, Own, Through, flatten
 
 __all__ = [
     "CHECKER_ENV", "Certified", "Checker", "CheckerUnavailable", "Native", "Refused", "Verdict", "document",
@@ -88,6 +89,8 @@ def _region(region: Region) -> dict[str, Any]:
 
 
 def _layer(layer: Layer[Region]) -> dict[str, Any]:
+    # a device grant -- one per node it binds, by then (``resolve_devices``) -- means writable;
+    # that its nodes are devices, the plan's ``devices`` say
     says = {"grant": layer.effect.access.value} if isinstance(layer.effect, Grant) else {"restrict": layer.effect.narrowing.value}
     return {"region": _region(layer.region), **says}
 
@@ -101,8 +104,9 @@ def stability(grants: Grants, facts: Recorded) -> dict[str, list[str]]:
     the jail write above one). The top-level names are such by construction: only root could
     replace them on the host, and the policy world's root is bubblewrap's read-only tmpfs. A
     policy world adds what nothing *outside* the jail replaces for the run: the working directory,
-    and the stable grants (the toolchain, the interpreter) with everything below them; what the
-    jail itself may do to those, its mounts say, and the checker asks."""
+    and the stable grants (the toolchain, the interpreter; the device nodes, which only the kernel
+    and udev make) with everything below them; what the jail itself may do to those, its mounts
+    say, and the checker asks."""
     names = expand(grants.stable, grants.root, facts)
     fixed = sorted(str(p) for p in names.names)
     children_of = sorted(str(p) for p in names.children_of)
@@ -111,13 +115,14 @@ def stability(grants: Grants, facts: Recorded) -> dict[str, list[str]]:
             stable = [
                 str(layer.region.path) for layer in layers
                 if isinstance(layer.effect, Grant) and layer.effect.stable and isinstance(layer.region, Subtree)
-            ]
+                and layer.effect.access is not Access.DEVICE
+            ] + sorted(str(node) for node in device_nodes(grants, facts))
             return {"names": fixed, "children-of": children_of, "kept": [] if workdir is None else [str(workdir)], "subtrees": stable}
         case HostGrants():
             return {"names": fixed, "children-of": children_of, "kept": [], "subtrees": []}
 
 
-def _source(path: pathlib.Path, source: Own | Through, views: Sequence[Serve], facts: Recorded) -> str | dict[str, Any]:
+def _source(path: pathlib.Path, source: Own | Device | Through, views: Sequence[Serve], facts: Recorded) -> str | dict[str, Any]:
     facts.kind(path)
     resolved = facts.resolve(path)
     match source:
@@ -128,17 +133,24 @@ def _source(path: pathlib.Path, source: Own | Through, views: Sequence[Serve], f
             facts.kind(resolved)
             facts.resolve(resolved)
             return {"alias": str(resolved)}
+        case Device():
+            # the host's own node, as a bind: that it is a device node, opened as one, is said
+            # by the document's ``devices`` (obligation 8)
+            return "own"
         case Through(view=view, rel=rel):
             return {"view": views.index(view), "rel": str(rel)}
 
 
 def document(grants: Grants, plan: BwrapPlan, facts: Recorded) -> dict[str, Any]:
     """*plan*, placed for *grants* against *facts*, as the checker reads it (``Place.Decode``). Asks
-    *facts* what the checker needs of every mount: its kind, and where it resolves."""
+    *facts* what the checker needs of every mount: its kind, and where it resolves. The grants are
+    read against the facts first (``resolve_devices``): a device grant is the nodes it binds."""
     views = list(plan.views)
+    flat = flatten(plan.base, plan.items)
+    layers = resolve_devices(grants, facts).layers
     mounts = [
         {"path": str(m.path), "state": m.state.value, "source": _source(m.path, m.source, views, facts)}
-        for m in flatten(plan.base, plan.items)
+        for m in flat
     ]
     for v in views:
         # the daemon's hold: asked here too, so that each spawn asks again
@@ -151,10 +163,11 @@ def document(grants: Grants, plan: BwrapPlan, facts: Recorded) -> dict[str, Any]
             base = "empty"
     return {
         "base": base,
-        "layers": [_layer(layer) for layer in grants.layers],
+        "layers": [_layer(layer) for layer in layers],
         "views": [{"directory": str(v.directory), "anchor": str(v.anchor), "layers": [_layer(layer) for layer in v.layers]}
                   for v in views],
         "mounts": mounts,
+        "devices": [str(m.path) for m in flat if isinstance(m.source, Device)],
         "lifetime": "exec" if grants.lifetime is Lifetime.EXEC else "run",
         "stability": stability(grants, facts),
         "facts": {

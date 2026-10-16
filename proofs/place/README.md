@@ -74,6 +74,11 @@ and there is no "accepted race".
    tmpfs root, applied to our own daemon): were it on the view's directory, the host replacing
    that directory would leave the daemon serving the old object, for as long as it lives, which is
    across runs.
+8. Every device is a device: each node the plan opens as a device (`exec.devices`, bubblewrap's
+   `--dev-bind`, where a plain bind is `nodev`) is one of the plan's own binds on the empty root,
+   writable as the grants make it, and a device node per the facts -- a leaf. What opening a node
+   as a device lets a process do is outside the model, which speaks of names and states; this
+   pins that it is added to nothing but such a node.
 
 ## What is trusted
 

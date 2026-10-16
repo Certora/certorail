@@ -23,26 +23,30 @@ as the jail lives:
   inside a plain bind: a grant that would be -- inside another of a different state -- turns the
   outer bind into a view, its uniform children bound back. Each plan is then certified
   (``certify``).
+- A device grant (``exec.devices``) is a bind of a device node on the empty root, opened as a
+  device (``--dev-bind``; a plain bind is ``nodev``): the node it names, or the names in a
+  directory its pattern covers, each a character or block device reached without a link. A view
+  cannot serve a device and a bind cannot nest one, so a node inside either is refused.
 
 Seatbelt matches names at every access: every layer is a rule, and there are no views.
 """
 import pathlib
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from certorail import sbpl
 from certorail.locations import enumerable_prefixes
 from certorail.sandbox.facts import Facts, Kind
 from certorail.sandbox.grants import (
     Access, Exactly, Grant, Grants, HostGrants, Layer, Lifetime, Narrowing, Origin, Pattern, PolicyGrants,
-    Region, Restriction, State, Subtree, state_at, within,
+    Region, Restriction, State, Subtree, covers, state_at, within,
 )
 from certorail.sandbox.seatbelt import NOT_ERE, pattern_regex
 from certorail.sandbox.stable import StableNames, expand
 
 __all__ = [
     "Bind", "BwrapPlan", "CompileError", "EmptyBase", "HostBase", "Refusal", "Rule", "SeatbeltPlan",
-    "Serve", "Served", "place_bubblewrap", "place_seatbelt", "region_tops",
+    "Serve", "Served", "device_nodes", "is_device", "place_bubblewrap", "place_seatbelt", "region_tops", "resolve_devices",
 ]
 
 
@@ -94,7 +98,7 @@ class Serve:
 
 @dataclass(frozen=True)
 class Bind:
-    """The host's *path* at *path*."""
+    """The host's *path* at *path*: read-only, writable, or a device node opened as a device."""
 
     path: pathlib.Path
     access: Access
@@ -267,6 +271,64 @@ def _merge(wanted: Sequence[pathlib.Path]) -> list[pathlib.Path]:
     return [d for d in wanted if not any(o != d and within(d, o) for o in wanted)]
 
 
+# -- device grants ---------------------------------------------------------------------------------
+
+
+def is_device(layer: Layer[Region]) -> bool:
+    return isinstance(layer.effect, Grant) and layer.effect.access is Access.DEVICE
+
+
+def _nodes_of(layer: Layer[Region], facts: Facts, refusals: list[Refusal]) -> list[pathlib.Path]:
+    """The device nodes one device grant binds: the path it names, or the names in its pattern's
+    literal tops that the pattern covers -- each a device node reached without a link. A named
+    path that is something else is refused; one that names nothing binds nothing, as a read grant
+    of a missing path covers nothing (this machine has no such device), and a pattern keeps only
+    the device nodes among the names it covers."""
+    match layer.region:
+        case Subtree(path=p) | Exactly(path=p):
+            candidates, named = [p], True
+        case Pattern():
+            candidates = [top / name for top in region_tops(layer.region) for name in facts.children(top)
+                          if covers(layer.region, top / name)]
+            named = False
+    out: list[pathlib.Path] = []
+    for node in candidates:
+        kind = facts.kind(node)
+        if kind is Kind.DEVICE and _plain(node, facts):
+            out.append(node)
+        elif named and kind is Kind.DEVICE:
+            refusals.append(Refusal(layer.origin, "is a device node reached through a link; name it as it leads"))
+        elif named and kind is not Kind.MISSING:
+            refusals.append(Refusal(layer.origin, f"is {kind.value}, not a device node"))
+    return out
+
+
+def device_nodes(grants: Grants, facts: Facts) -> dict[pathlib.Path, Origin]:
+    """Every device node the device grants bind on this machine, with the grant it comes from;
+    what is refused is left out (``place_bubblewrap`` says why)."""
+    out: dict[pathlib.Path, Origin] = {}
+    for layer in grants.layers:
+        if is_device(layer):
+            for node in _nodes_of(layer, facts, []):
+                out.setdefault(node, layer.origin)
+    return out
+
+
+def resolve_devices[G: Grants](grants: G, facts: Facts) -> G:
+    """*grants* with each device grant replaced by one grant per device node it binds on this
+    machine (``device_nodes``): the meaning a plan is placed and certified against. A device
+    grant's pattern names the device nodes among a directory's names -- a question for the facts,
+    which no region asks -- so the grant is read against them first; what the pattern names and
+    is no device node, or is not there, is granted nothing."""
+    layers: list[Layer[Region]] = []
+    for layer in grants.layers:
+        if is_device(layer):
+            layers += [Layer(Subtree(node), layer.effect, layer.origin) for node in _nodes_of(layer, facts, [])]
+        else:
+            layers.append(layer)
+    return replace(grants, layers=tuple(layers))
+
+
 def _stands(path: pathlib.Path, names: StableNames, facts: Facts) -> bool:
     """A directory a daemon may hold: fixed, and a directory reached without a link."""
     return names.fixed(path) and facts.kind(path) is Kind.DIRECTORY and _plain(path, facts)
@@ -332,8 +394,20 @@ def _view_directories(layer: Layer[Region], grants: PolicyGrants, facts: Facts) 
     return list(out)
 
 
-def _place_policy(grants: PolicyGrants, facts: Facts, view_unavailable: str | None) -> BwrapPlan | CompileError:
-    refusals = _check_needs(grants)
+def _place_policy(whole: PolicyGrants, facts: Facts, view_unavailable: str | None) -> BwrapPlan | CompileError:
+    refusals = _check_needs(whole)
+    # a device grant means the device nodes it binds (``resolve_devices``): stable grants of
+    # leaves, placed like any other -- plain binds on the empty root -- except that nothing else
+    # may hold one: not a bind around it, which would nest it, and not a view, which serves none
+    nodes: dict[pathlib.Path, Origin] = {}
+    for layer in whole.layers:
+        if is_device(layer):
+            for node in _nodes_of(layer, facts, refusals):
+                nodes.setdefault(node, layer.origin)
+    grants = resolve_devices(whole, facts)
+    for node, origin in nodes.items():
+        if state_at(grants, node) is not State.WRITABLE:
+            refusals.append(Refusal(origin, f"grants the device {node}, which a restriction narrows: a device is writable or nothing"))
     names = expand(grants.stable, grants.root, facts)
     wanted: dict[pathlib.Path, None] = {}
     needing: list[Layer[Region]] = []
@@ -366,17 +440,27 @@ def _place_policy(grants: PolicyGrants, facts: Facts, view_unavailable: str | No
         assert isinstance(layer.effect, Grant)
         return layer.effect.stable or grants.lifetime is Lifetime.EXEC or _kept(grants, names, top_of(layer))
 
+    # a device node inside a plain bind: the bind would nest it (or become a view, which serves none)
+    unheld: set[pathlib.Path] = set()
+    for node, origin in nodes.items():
+        outer = next((top_of(l) for l in grants.layers
+                      if bindable(l) and not is_device(l) and top_of(l) != node and within(node, top_of(l))), None)
+        if outer is not None:
+            refusals.append(Refusal(origin, f"grants the device {node}, which lies in the bind of {outer}: a device sits on the empty root alone"))
+            unheld.add(node)
+
     # Nothing nests inside a plain bind: a plain grant with a view inside it, or another grant of a
     # different final state -- a mount, or a skipped one whose name could then be made -- is held
-    # in a view instead, its uniform children bound back (``split``). Below a file nothing is, so
-    # nothing nests in a bind of one. A new view may enclose others, so this runs to a fixpoint.
+    # in a view instead, its uniform children bound back (``split``). Below a file or a device
+    # node nothing is, so nothing nests in a bind of one. A new view may enclose others, so this
+    # runs to a fixpoint.
     split: set[pathlib.Path] = set()
     while True:
         directories = _merge(list(wanted))
         binds = [top_of(l) for l in grants.layers if bindable(l) and not any(within(top_of(l), d) for d in directories)]
         nested = {
             outer for outer in binds
-            if facts.kind(facts.resolve(outer)) is not Kind.FILE
+            if facts.kind(facts.resolve(outer)) not in (Kind.FILE, Kind.DEVICE)
             and (any(inner != outer and within(inner, outer) and state_at(grants, inner) is not state_at(grants, outer)
                      for inner in binds)
                  or any(d != outer and within(d, outer) for d in directories))
@@ -401,6 +485,10 @@ def _place_policy(grants: PolicyGrants, facts: Facts, view_unavailable: str | No
                                             f"to stand on (world.toml: stable = {grants.stable.describe()})"))
         else:
             anchors[directory] = anchor
+    # a device node inside a view: the view would serve it, and a view serves no device
+    for node, origin in nodes.items():
+        if node not in unheld and (inside := next((d for d in directories if within(node, d)), None)) is not None:
+            refusals.append(Refusal(origin, f"grants the device {node}, which lies in the view of {inside}: a view serves no device"))
     if refusals:
         return CompileError(tuple(refusals))
 
@@ -538,6 +626,9 @@ def _spelled(path: pathlib.Path, facts: Facts, *, follow: bool) -> pathlib.Path:
 def _rules(layers: Sequence[Layer[Region]], facts: Facts, refusals: list[Refusal]) -> list[Rule]:
     out: list[Rule] = []
     for layer in layers:
+        if is_device(layer):
+            refusals.append(Refusal(layer.origin, "a device grant is held on Linux only (bubblewrap's --dev-bind)"))
+            continue
         follow = isinstance(layer.effect, Grant) and layer.effect.stable
         match layer.region:
             case Subtree(path=p):

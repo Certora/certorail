@@ -7,7 +7,8 @@ not know refuses the whole document: a plan read differently is a plan certified
 
 Paths are absolute strings, `/` for the root; a view's `rel` is relative, `.` for its directory. No
 path may name `.` or `..`: the model's components are names. A mount's source is `"own"`,
-`{"alias": PATH}` or `{"view": INDEX, "rel": REL}`.
+`{"alias": PATH}` or `{"view": INDEX, "rel": REL}`; `devices` lists the mounts' paths opened as
+devices.
 -/
 namespace Place
 namespace Decode
@@ -60,6 +61,8 @@ def says (j : Json) : Except String Says :=
   match (field j "grant").bind asStr, (field j "restrict").bind asStr with
   | some "read-only", none => .ok (.grant .readOnly)
   | some "writable", none => .ok (.grant .writable)
+  -- a device grant means writable; which nodes it opens as devices, the plan's `devices` say
+  | some "device", none => .ok (.grant .writable)
   | none, some "no-write" => .ok (.restrict .noWrite)
   | none, some "hidden" => .ok (.restrict .hidden)
   | _, _ => .error "a layer that says nothing known"
@@ -114,6 +117,7 @@ def kind (j : Json) : Except String Kind :=
   | some "file" => .ok .file
   | some "directory" => .ok .directory
   | some "symlink" => .ok .symlink
+  | some "device" => .ok .device
   | some "missing" => .ok .missing
   | _ => .error "a kind of no known kind"
 
@@ -140,6 +144,7 @@ def Plan.decode (body : Lean.Json) : Except String Plan := do
     layers := ← list "layers" layer (← get "layers")
     views := ← list "views" view (← get "views")
     mounts := ← list "mounts" mount (← get "mounts")
+    devices := ← list "devices" path (← get "devices")
     lifetime := ← Decode.lifetime (← get "lifetime")
     stability := ← Decode.stability (← get "stability")
     facts := ← Decode.facts (← get "facts") }

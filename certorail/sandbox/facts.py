@@ -16,6 +16,7 @@ class Kind(enum.Enum):
     FILE = "a file"
     DIRECTORY = "a directory"
     SYMLINK = "a symbolic link"
+    DEVICE = "a device node"   # a character or block device: what a device grant may bind
     MISSING = "missing"
 
 
@@ -52,7 +53,9 @@ class Disk:
             return Kind.MISSING
         if stat.S_ISLNK(mode):
             return Kind.SYMLINK
-        return Kind.DIRECTORY if stat.S_ISDIR(mode) else Kind.FILE
+        if stat.S_ISDIR(mode):
+            return Kind.DIRECTORY
+        return Kind.DEVICE if stat.S_ISCHR(mode) or stat.S_ISBLK(mode) else Kind.FILE
 
     def resolve(self, path: pathlib.Path) -> pathlib.Path:
         return pathlib.Path(os.path.realpath(path))

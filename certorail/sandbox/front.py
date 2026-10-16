@@ -106,6 +106,14 @@ def _floor(floor: Floor) -> list[Layer[Region]]:
     ]
 
 
+def _devices(whose: str, locs: Sequence[LocationFact], root: pathlib.Path) -> list[Layer[Region]]:
+    """A process's device grants (``devices``): each a device node, or a pattern over the names
+    in a directory, bound as a device -- stable, since only the kernel makes and unmakes nodes,
+    so a whole run may bind them plainly. A node is a leaf, so a path is its subtree."""
+    effect = Grant(Access.DEVICE, stable=True)
+    return [Layer(r, effect, FromPolicy(f"{whose} device", loc)) for loc in locs for r in _regions(loc, root, wide=True)]
+
+
 def _lifts(whose: str, reads: Sequence[LocationFact], writes: Sequence[LocationFact], root: pathlib.Path) -> list[Layer[Region]]:
     """A process's lifts of the redlines, as grants after them over their own paths: readable and
     read-only, or writable. Whether each lies in a redline it may lift was judged at load
@@ -142,6 +150,7 @@ def program_policy(policy: "Policy", floor: Floor, root: pathlib.Path,
     layers += _layers("[system.exec] mount-read", policy.system.additions.read, root, Grant(Access.READ_ONLY))
     layers += _layers("write grant", policy.write, root, Grant(Access.WRITABLE))
     layers += _layers("[system.exec] mount-write", policy.system.additions.write, root, Grant(Access.WRITABLE))
+    layers += _devices("[system.exec]", policy.system.additions.device, root)
     # the analysis enforces the policy's no-write on the program's own writes, by name
     layers += _layers("no-write", policy.no_write, root, Restriction(Narrowing.NO_WRITE, sole=False))
     layers += _floor(floor)
@@ -154,9 +163,10 @@ def tool(policy: "Policy", rule: "Program | Validation", root: pathlib.Path,
     """A tool's or a checker's jail, for one exec, under this machine's *floor* and stability
     model (*stable*). The host view is the host's ``/``, read-only under ``write-fs = false``,
     with the redlines and the rule's lifts over it, their views at the stable directories above
-    them. The policy view is the toolchain and the policy's section; the policy's ``no-write``
-    blocks names the analysis lets through (it sees a tool's arguments, never what the tool writes
-    of its own accord), so the jail alone holds it; then the redlines, then the lifts."""
+    them. The policy view is the toolchain and the policy's section, the rule's own mounts and its
+    device nodes; the policy's ``no-write`` blocks names the analysis lets through (it sees a
+    tool's arguments, never what the tool writes of its own accord), so the jail alone holds it;
+    then the redlines, then the lifts."""
     process = Process(rule.network, rule.spawn, exec_=True, env=rule.env)
     redlines = [*_floor(floor), *_lifts(f"{rule.name}'s", rule.lift_read, rule.lift_write, root)]
     if rule.view is View.HOST:
@@ -167,6 +177,7 @@ def tool(policy: "Policy", rule: "Program | Validation", root: pathlib.Path,
     layers += _layers(f"{rule.name}'s mount-read", rule.mount_read, root, Grant(Access.READ_ONLY))
     layers += _layers("write grant", policy.write, root, write)
     layers += _layers(f"{rule.name}'s mount-write", rule.mount_write, root, write)
+    layers += _devices(f"{rule.name}'s", rule.devices, root)
     layers += _layers("no-write", policy.no_write, root, Restriction(Narrowing.NO_WRITE, sole=True))
     layers += redlines
     return PolicyGrants(tuple(layers), Lifetime.EXEC, process, root, stable=stable)

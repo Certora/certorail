@@ -30,6 +30,11 @@ obligations join `Check.lean`'s four:
    serving the old object. So the anchor is a name nothing replaces (`Stability.fixed`, trusted),
    and what the view shows at a name is what the host names there -- the view's clause of
    `Run.Plan.content`.
+8. **Every device is a device.** A device grant (`exec.devices`) is bound with devices allowed
+   (`--dev-bind`; a plain bind is `nodev`), which the model does not speak of: it says what object
+   shows at a name and in what state, not what opening it does. So the checker pins what it can:
+   each node the plan opens as a device is one of its own binds on the empty root, writable as
+   the grants make it, and a device node per the facts -- a leaf, with nothing below it to show.
 -/
 namespace Place
 
@@ -68,6 +73,8 @@ inductive Kind where
   | file
   | directory
   | symlink
+  /-- a character or block device: what a device grant binds, opened as a device -/
+  | device
   | missing
   deriving DecidableEq, Repr
 
@@ -83,15 +90,21 @@ def Facts.kind? (f : Facts) (p : Path) : Option Kind := (f.kinds.find? (·.1 == 
 /-- Reached without a link, at it or above it: it resolves to itself. -/
 def Facts.plain (f : Facts) (p : Path) : Bool := f.resolutions.contains (p, p)
 
-/-- A file or a directory, reached without a link. -/
+/-- A file, a directory or a device node, reached without a link. -/
 def Facts.present (f : Facts) (p : Path) : Bool :=
-  f.plain p && (f.kind? p == some .file || f.kind? p == some .directory)
+  f.plain p && (f.kind? p == some .file || f.kind? p == some .directory || f.kind? p == some .device)
+
+/-- A file or a device node: nothing lies below it. -/
+def Facts.leaf (f : Facts) (p : Path) : Bool :=
+  f.kind? p == some .file || f.kind? p == some .device
 
 structure Plan where
   base : Base
   layers : List Layer
   views : List View
   mounts : List Mount
+  /-- the mounts' paths bubblewrap opens as devices (`--dev-bind`) -/
+  devices : List Path
   lifetime : Lifetime
   stability : Stability
   facts : Facts
@@ -120,10 +133,10 @@ def Plan.skipped (pl : Plan) (m : Mount) : Bool :=
 /-- The mounts bubblewrap makes. -/
 def Plan.made (pl : Plan) : List Mount := pl.mounts.filter fun m => !pl.skipped m
 
-/-- The binds of a file with nothing made below them. -/
+/-- The binds of a file or a device node with nothing made below them. -/
 def Plan.leafMounts (pl : Plan) : List Mount :=
   pl.made.filter fun m =>
-    m.source.isBind && pl.facts.kind? m.leads == some .file
+    m.source.isBind && pl.facts.leaf m.leads
       && pl.made.all fun m' => m' == m || !prefixOf m.path m'.path
 
 /-- The mount nearest strictly above *p*. -/
@@ -206,8 +219,8 @@ def ordered : List Mount → Bool
   | [] => true
   | m :: ms => ms.all (fun m' => !prefixOf m'.path m.path) && ordered ms
 
-/-- A bind's source, per the facts: missing, or a file or a directory reached without a link, bound
-as bubblewrap can bind it. -/
+/-- A bind's source, per the facts: missing, or a file, a directory or a device node reached
+without a link, bound as bubblewrap can bind it. -/
 def Plan.bindsFrom (pl : Plan) (m : Mount) (source : Path) : Bool :=
   pl.facts.kind? source == some .missing
     || (pl.facts.present source && (m.state == .readOnly || m.state == .writable))
@@ -241,7 +254,22 @@ def Plan.daemonsStand (pl : Plan) : Bool :=
       && pl.stability.fixed v.anchor
       && (prefixes v.anchor).all fun a => a == v.anchor || !pl.grantsWriteAbove a
 
+-- -- obligation 8: the devices ---------------------------------------------------------------------
+
+/-- Is *m* what a device bind may be: the plan's own bind on the empty root, writable, of a device
+node per the facts? -/
+def Plan.deviceBind (pl : Plan) (m : Mount) : Bool :=
+  m.source == .own && m.state == .writable && pl.footing m == some .root
+    && pl.facts.kind? m.path == some .device
+
+/-- Every node the plan opens as a device is such a bind. What `--dev-bind` adds to a writable
+bind -- opening the node as the device it is -- lies outside the model, which speaks of names and
+states; this pins that it is added to nothing but a device node the grants make writable, a leaf
+on the empty root. -/
+def Plan.devicesStand (pl : Plan) : Bool :=
+  pl.devices.all fun d => pl.mounts.any fun m => m.path == d && pl.deviceBind m
+
 def Plan.check (pl : Plan) : Bool :=
-  pl.jail.check && pl.sits && pl.footed && pl.rootBindsStable && pl.daemonsStand
+  pl.jail.check && pl.sits && pl.footed && pl.rootBindsStable && pl.daemonsStand && pl.devicesStand
 
 end Place

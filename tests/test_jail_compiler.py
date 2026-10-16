@@ -6,7 +6,7 @@ import unittest
 
 from certorail.childjail import View
 from certorail.confinement import Additions, SystemJail
-from certorail.locations import parse_location
+from certorail.locations import bindable_paths, parse_location
 from certorail.policy import Policy, program
 from certorail.sandbox.facts import Kind, Recorded
 from certorail.sandbox.front import program_host, program_policy, tool
@@ -16,11 +16,11 @@ from certorail.sandbox.grants import (
 )
 from certorail.sandbox.interpreter import InterpreterWorld, Need, Stdlib
 from certorail.sandbox.place import (
-    Bind, BwrapPlan, CompileError, EmptyBase, HostBase, LiteralRule, RegexRule, Rule, SeatbeltPlan,
-    Serve, Served, SubpathRule, place_bubblewrap, place_seatbelt,
+    Bind, BwrapPlan, CompileError, EmptyBase, HostBase, LiteralRule, Placed, RegexRule, Rule, SeatbeltPlan,
+    Serve, Served, SubpathRule, place_bubblewrap, place_seatbelt, resolve_devices,
 )
 from certorail.sandbox.stable import StableNames, expand
-from certorail.sandbox.tree import Mount, Own, Through, flatten, state_of
+from certorail.sandbox.tree import Device, Mount, Own, Through, flatten, state_of
 from certorail.world import Floor, Selector, Stable
 
 P = pathlib.Path
@@ -42,13 +42,16 @@ class FakeFS:
     one) and symbolic links, each named by its real path. ``kind`` answers as ``lstat`` does: the
     links above a path are followed, a link at it is not."""
 
-    def __init__(self, files: tuple[str, ...] = (), dirs: tuple[str, ...] = (), links: dict[str, str] | None = None) -> None:
+    def __init__(self, files: tuple[str, ...] = (), dirs: tuple[str, ...] = (), links: dict[str, str] | None = None,
+                 devices: tuple[str, ...] = ()) -> None:
         self.links = {P(k): P(v) for k, v in (links or {}).items()}
         self.kinds: dict[P, Kind] = {P("/"): Kind.DIRECTORY}
         for d in dirs:
             self._declare(P(d), Kind.DIRECTORY)
         for f in files:
             self._declare(P(f), Kind.FILE)
+        for node in devices:
+            self._declare(P(node), Kind.DEVICE)
         for link in self.links:
             self._declare(link, Kind.SYMLINK)
 
@@ -166,8 +169,15 @@ class TestFlatten(unittest.TestCase):
                 above = [m for m in mounts if probe == m.path or m.path in probe.parents]
                 if above:
                     m = max(above, key=lambda m: len(m.path.parts))
-                    got = state_of(base, [Bind(m.path, Access.WRITABLE if m.state is State.WRITABLE else Access.READ_ONLY)]
-                                   if isinstance(m.source, Own) else [Served(m.source.view, Access.WRITABLE if m.state is State.WRITABLE else Access.READ_ONLY)], probe)
+                    access = Access.WRITABLE if m.state is State.WRITABLE else Access.READ_ONLY
+                    match m.source:
+                        case Own():
+                            item: Placed = Bind(m.path, access)
+                        case Device():
+                            item = Bind(m.path, Access.DEVICE)
+                        case Through(view=v):
+                            item = Served(v, access)
+                    got = state_of(base, [item], probe)
                     if isinstance(m.source, Through):
                         # through a view mounted above its own directory: carried from the mount
                         got = (m.state, Through(m.source.view, m.source.rel / probe.relative_to(m.path)))
@@ -307,6 +317,67 @@ class TestPolicyWorld(unittest.TestCase):
         self.assertEqual(built_state(result, P("/opt/py/proj")), State.WRITABLE)
 
 
+def device(spelled: str) -> Layer:
+    """A device grant as the front end states it: a subtree of the node, or a pattern."""
+    loc = parse_location(spelled)
+    paths = bindable_paths(loc, P("/"))
+    region = Pattern(loc, P("/")) if paths is None else Subtree(paths[0])
+    return Layer(region, Grant(Access.DEVICE, stable=True), Say(f"device {spelled}"))
+
+
+class TestDevices(unittest.TestCase):
+    """Device grants (``exec.devices``): binds of device nodes on the empty root, opened as
+    devices; a pattern enumerates a directory's names; nothing holds one but the empty root."""
+
+    FS = FakeFS(dirs=("/usr", "/r/src", "/dev/nvidia-caps"), files=("/dev/README",),
+                devices=("/dev/nvidia0", "/dev/nvidia1", "/dev/nvidiactl", "/dev/nvidia-caps/nvidia-cap1", "/dev/null"),
+                links={"/dev/gpu": "/dev/nvidia0", "/devices": "/dev"})
+    TOOLCHAIN = grant("/usr", stable=True)
+
+    def jail(self, *layers: Layer, lifetime: Lifetime = Lifetime.EXEC) -> PolicyGrants:
+        return PolicyGrants((self.TOOLCHAIN, grant("/r/src"), *layers), lifetime, PROCESS, P("/r"),
+                            workdir=P("/r") if lifetime is Lifetime.RUN else None)
+
+    def devices(self, result: BwrapPlan | CompileError) -> list[Bind]:
+        return [i for i in plan(result).items if isinstance(i, Bind) and i.access is Access.DEVICE]
+
+    def test_a_named_node_is_bound_as_a_device(self) -> None:
+        for lifetime in (Lifetime.EXEC, Lifetime.RUN):   # for a whole run too: a node is a stable grant
+            with self.subTest(lifetime=lifetime):
+                result = plan(place_bubblewrap(self.jail(device("/dev/nvidiactl"), lifetime=lifetime), self.FS))
+                self.assertIn(Bind(P("/dev/nvidiactl"), Access.DEVICE), result.items)
+                self.assertIn(Mount(P("/dev/nvidiactl"), State.WRITABLE, Device()), flatten(EmptyBase(), result.items))
+
+    def test_a_pattern_names_the_device_nodes_in_a_directory(self) -> None:
+        # the README, the caps directory and the link are no device nodes; /dev/null does not match
+        self.assertEqual(self.devices(place_bubblewrap(self.jail(device("/dev/<nvidia.*>")), self.FS)),
+                         [Bind(P(f"/dev/{n}"), Access.DEVICE) for n in ("nvidia0", "nvidia1", "nvidiactl")])
+        self.assertEqual(self.devices(place_bubblewrap(self.jail(device("/dev/nvidia-caps/*")), self.FS)),
+                         [Bind(P("/dev/nvidia-caps/nvidia-cap1"), Access.DEVICE)])
+
+    def test_a_named_path_that_is_no_device_is_refused_and_a_missing_one_binds_nothing(self) -> None:
+        self.assertIn("is a file, not a device node", refused(place_bubblewrap(self.jail(device("/dev/README")), self.FS))[0])
+        self.assertIn("is a symbolic link, not a device node", refused(place_bubblewrap(self.jail(device("/dev/gpu")), self.FS))[0])
+        self.assertIn("reached through a link", refused(place_bubblewrap(self.jail(device("/devices/nvidia0")), self.FS))[0])
+        self.assertEqual(self.devices(place_bubblewrap(self.jail(device("/dev/nvidia7")), self.FS)), [])
+        self.assertEqual(self.devices(place_bubblewrap(self.jail(device("/dev/<amd.*>")), self.FS)), [])
+
+    def test_the_meaning_is_writable_and_nothing_may_narrow_it(self) -> None:
+        g = self.jail(device("/dev/nvidia0"))
+        self.assertIs(state_at(g, P("/dev/nvidia0")), State.WRITABLE)
+        self.assertIs(state_at(g, P("/dev/nvidia1")), State.ABSENT)
+        narrowed = self.jail(device("/dev/nvidia0"), restrict("/dev"))
+        self.assertIn("a restriction narrows", refused(place_bubblewrap(narrowed, self.FS))[0])
+
+    def test_a_device_in_a_bind_or_a_view_is_refused(self) -> None:
+        self.assertIn("lies in the bind of /dev", refused(place_bubblewrap(self.jail(grant("/dev"), device("/dev/nvidia0")), self.FS))[0])
+        viewed = self.jail(grant("/dev/nvidia-caps", exact=True), device("/dev/nvidia0"))
+        self.assertIn("lies in the view of /dev", refused(place_bubblewrap(viewed, self.FS))[0])
+
+    def test_seatbelt_holds_no_device(self) -> None:
+        self.assertIn("Linux only", refused(place_seatbelt(self.jail(device("/dev/nvidia0")), self.FS))[0])
+
+
 class TestSeatbelt(unittest.TestCase):
     FS = FakeFS(dirs=("/private/tmp/w", "/Users/u/elsewhere"), links={"/tmp": "/private/tmp", "/private/tmp/w/link": "/Users/u/elsewhere"})
 
@@ -361,6 +432,23 @@ class TestFrontEnd(unittest.TestCase):
         self.assertEqual(g.layers[-1].effect, Restriction(Narrowing.NO_WRITE, sole=True))  # the jail alone stops a tool
         self.assertEqual(state_at(tool(policy, tee, self.ROOT, [P("/usr")]), self.ROOT / "out" / "x"), State.WRITABLE)
 
+    def test_devices(self) -> None:
+        # a rule's devices, and the program's: stable grants of the nodes, a pattern as a pattern
+        policy = Policy.allow(read=["src/**"], no_write=["src/keep"], programs=[
+            program("tri", cwd=".", view=View.POLICY, devices=["/dev/<nvidia.*>", "/dev/nvidiactl"]),
+        ], system=SystemJail(view=View.POLICY, additions=Additions(device=(parse_location("/dev/nvidiactl"),))))
+        g = tool(policy, policy.programs[0], self.ROOT, [P("/usr")])
+        assert isinstance(g, PolicyGrants)
+        nodes = [layer for layer in g.layers if layer.effect == Grant(Access.DEVICE, stable=True)]
+        self.assertEqual([type(layer.region) for layer in nodes], [Pattern, Subtree])
+        self.assertEqual(nodes[1].origin.describe(), "tri's device /dev/nvidiactl")
+        self.assertLess(g.layers.index(nodes[1]), len(g.layers) - 1)   # before the restrictions
+        interpreter = InterpreterWorld(P("/opt/py/bin/python3"), (Need(P("/opt/py"), Stdlib()),), (P("/opt/site"),))
+        pg = program_policy(policy, Floor(), self.ROOT, interpreter, [P("/usr")])
+        self.assertIs(state_at(pg, P("/dev/nvidiactl")), State.WRITABLE)
+        with self.assertRaises(ValueError):
+            program("tri", cwd=".", devices=["/dev/nvidiactl"])   # the host view has the host's devices
+
 
 # ---------------------------------------------------------------------------------------------
 # fuzzing the policy placer: random filesystems and grants, the plan evaluated as bubblewrap
@@ -372,14 +460,16 @@ class TestFrontEnd(unittest.TestCase):
 UNIVERSE = ("/a", "/a/x", "/a/x/y", "/a/x/y/f", "/a/x/z", "/a/w", "/a/w/g", "/a/w/v", "/b", "/b/v", "/b/v/k", "/b/v/g")
 # (toolchain, working directory): beside each other, and the one inside the other
 LAYOUTS = ((P("/b"), P("/a/x")), (P("/a/x"), P("/a/x/y")))
-KNOWN_REFUSALS = ("cannot run without", "a view of / itself", "no stable directory lies above it")
+KNOWN_REFUSALS = ("cannot run without", "a view of / itself", "no stable directory lies above it",
+                  # device grants: of no device node, narrowed, or where only the empty root may hold one
+                  "not a device node", "reached through a link", "a restriction narrows", "lies in the bind of", "lies in the view of")
 
 
 def random_fs(rng: random.Random, toolchain: P, workdir: P) -> FakeFS:
     kinds: dict[P, Kind] = {P("/"): Kind.DIRECTORY}
     for fixed in (toolchain, workdir):
         kinds.update({p: Kind.DIRECTORY for p in (fixed, *fixed.parents)})
-    files, dirs, links = [], [], {}
+    files, dirs, links, devices = [], [], {}, []
     for text in UNIVERSE:
         path = P(text)
         if kinds.get(path) is Kind.DIRECTORY:
@@ -388,15 +478,17 @@ def random_fs(rng: random.Random, toolchain: P, workdir: P) -> FakeFS:
         if kinds.get(path.parent) is not Kind.DIRECTORY:
             kinds[path] = Kind.MISSING
             continue
-        kind = rng.choices([Kind.DIRECTORY, Kind.FILE, Kind.SYMLINK, Kind.MISSING], [6, 2, 1, 2])[0]
+        kind = rng.choices([Kind.DIRECTORY, Kind.FILE, Kind.SYMLINK, Kind.MISSING, Kind.DEVICE], [6, 2, 1, 2, 1])[0]
         kinds[path] = kind
         if kind is Kind.DIRECTORY:
             dirs.append(text)
         elif kind is Kind.FILE:
             files.append(text)
+        elif kind is Kind.DEVICE:
+            devices.append(text)
         elif kind is Kind.SYMLINK:
             links[text] = "/b" if not text.startswith("/b") else "/a/w"
-    return FakeFS(tuple(files), tuple(dirs), links)
+    return FakeFS(tuple(files), tuple(dirs), links, tuple(devices))
 
 
 # patterns over the universe, some with one literal prefix, some with several ({a,b}): a pattern
@@ -436,7 +528,7 @@ def built_state(result: BwrapPlan, path: P) -> State:
             case EmptyBase():
                 return State.ABSENT
     m = max(above, key=lambda m: len(m.path.parts))
-    if isinstance(m.source, Own):
+    if isinstance(m.source, (Own, Device)):
         return m.state
     decided = served_state(m.source.view, path)
     if m.state is State.READ_ONLY and decided is State.WRITABLE:
@@ -446,7 +538,7 @@ def built_state(result: BwrapPlan, path: P) -> State:
 
 def probes(fs: FakeFS) -> list[P]:
     """The paths that are there and reached without a link: what can be compared."""
-    return [P(t) for t in UNIVERSE if fs.kind(P(t)) in (Kind.DIRECTORY, Kind.FILE) and fs.resolve(P(t)) == P(t)]
+    return [P(t) for t in UNIVERSE if fs.kind(P(t)) in (Kind.DIRECTORY, Kind.FILE, Kind.DEVICE) and fs.resolve(P(t)) == P(t)]
 
 
 def _covered(layer: Layer, path: P) -> bool:
@@ -459,12 +551,14 @@ def _covered(layer: Layer, path: P) -> bool:
 class TestPlacerFuzz(unittest.TestCase):
     CASES = 3000  # clean at 20000, patterns included, 2026-09-29
 
-    def check(self, g: PolicyGrants, fs: FakeFS, toolchain: P, case: str) -> None:
-        result = place_bubblewrap(g, fs)
+    def check(self, spelled: PolicyGrants, fs: FakeFS, toolchain: P, case: str) -> None:
+        result = place_bubblewrap(spelled, fs)
         if isinstance(result, CompileError):
             for r in result.refusals:
                 self.assertTrue(any(k in r.reason for k in KNOWN_REFUSALS), f"{case}\nunexpected refusal: {r.describe()}")
             return
+        # the meaning: a device grant is the device nodes it binds on this filesystem
+        g = resolve_devices(spelled, fs)
         mounts = flatten(result.base, result.items)
         for path in probes(fs):
             self.assertEqual(built_state(result, path), state_at(g, path), f"{case}\nat {path}\nitems: {result.items}\nmounts: {mounts}")
@@ -502,12 +596,17 @@ class TestPlacerFuzz(unittest.TestCase):
             above = [o for o in mounts if o.path != m.path and within(m.path, o.path)]
             if above:
                 parent = max(above, key=lambda o: len(o.path.parts))
-                if fs.kind(parent.path) is Kind.FILE:
+                if fs.kind(parent.path) in (Kind.FILE, Kind.DEVICE):
                     continue  # below a file nothing is: a skipped bind, which bubblewrap never makes
                 self.assertIsInstance(parent.source, Through, f"{case}\n{m} is nested in the bind {parent}")
+        # a device node is bound as one, on the empty root, and nothing else is
+        for m in mounts:
+            if isinstance(m.source, Device):
+                self.assertIs(fs.kind(m.path), Kind.DEVICE, f"{case}\n{m} is no device node")
+                self.assertFalse(any(o.path != m.path and within(m.path, o.path) for o in mounts), f"{case}\n{m} is nested")
         if g.lifetime is Lifetime.RUN:
-            # a whole-run bind on the root: the toolchain, the working directory, or a name the
-            # stability model says nothing outside the jail replaces
+            # a whole-run bind on the root: the toolchain, the working directory, a device node, or
+            # a name the stability model says nothing outside the jail replaces
             kept = expand(g.stable, g.root, fs)
             for m in mounts:
                 if isinstance(m.source, Own) and not any(o.path != m.path and within(m.path, o.path) for o in mounts):

@@ -87,6 +87,16 @@ class TestEdits(Case):
         self.assertIn("edited by", edited.origin or "")
         self.assertIn("(widens and narrows)", edited.origin or "")  # a mount added, the host view left
 
+    def test_an_edit_adds_devices_under_the_policy_view(self) -> None:
+        edited = self.rule(self.APPLY + (
+            '[[edit]]\nprogram = "cargo build"\nexec.view = "policy"\nexec.devices = ["/dev/<nvidia.*>"]\n'
+        ), ("cargo", "build"))
+        self.assertEqual(edited.devices, (parse_location("/dev/<nvidia.*>"),))
+        self.assertIn("/dev/</nvidia.*/> (device)", jail_line(edited) or "")
+        self.assertIn("need view = policy", self.refused(self.APPLY + (
+            '[[edit]]\nprogram = "cargo build"\nexec.devices = ["/dev/nvidiactl"]\n'
+        )))
+
     def test_the_rule_is_checked_as_merged(self) -> None:
         # the ruleset's host view refuses mounts: the edit alone does not make them legal
         self.assertIn("need view = policy", self.refused(self.APPLY + (

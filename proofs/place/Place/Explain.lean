@@ -54,9 +54,9 @@ def Plan.reasons (pl : Plan) : List String :=
   let sits := (pl.mounts.filter (!pl.sitsOn ·)).map fun m =>
     match m.source with
     | .own => s!"the bind of {render m.path}: its source is neither missing nor, as the facts "
-        ++ "record it, a file or a directory reached without a link, bound read-only or writable"
+        ++ "record it, a file, a directory or a device node reached without a link, bound read-only or writable"
     | .alias t => s!"the bind of {render m.path} as it leads: the facts do not record it leading "
-        ++ s!"to {render t}, or {render t} as missing, a file or a directory, bound read-only or writable"
+        ++ s!"to {render t}, or {render t} as missing, a file, a directory or a device node, bound read-only or writable"
     | .view _ _ => s!"the view mounted at {render m.path}: the facts do not record a directory "
         ++ "there reached without a link"
   let alone := (pl.mounts.filter (!pl.aliasAlone ·)).map fun m =>
@@ -78,6 +78,9 @@ def Plan.reasons (pl : Plan) : List String :=
     s!"the daemon of the view at {render v.dir} would hold {render v.anchor}, which is not a directory at or "
       ++ "above it, reached without a link, that nothing replaces and no grant lets the jail write above: "
       ++ "its hold keeps the object it captured, so it stands only at a fixed name"
-  fresh ++ views ++ patterns ++ agreement ++ sits ++ alone ++ order ++ footed ++ stable ++ daemons
+  let devices := (pl.devices.filter fun d => !pl.mounts.any fun m => m.path == d && pl.deviceBind m).map fun d =>
+    s!"{render d} is opened as a device, and is not one of the plan's own writable binds on the empty root "
+      ++ "of a device node per the facts: a device grant binds a device node, opened as one, and nothing else"
+  fresh ++ views ++ patterns ++ agreement ++ sits ++ alone ++ order ++ footed ++ stable ++ daemons ++ devices
 
 end Place

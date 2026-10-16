@@ -409,6 +409,8 @@ class _Instantiator:
             update["mount_read"] = self.locations(e.mount_read, path.mount_read)
         if e.mount_write is not None:
             update["mount_write"] = self.locations(e.mount_write, path.mount_write)
+        if e.devices is not None:
+            update["devices"] = self.locations(e.devices, path.devices)
         return e.model_copy(update=update) if update else e
 
     def program(self, p: ProgramDecl, path: Path) -> ProgramDecl:
@@ -931,6 +933,7 @@ class _Exec(TypedDict):
     view: View
     mount_read: list[LocationFact]
     mount_write: list[LocationFact]
+    devices: list[LocationFact]
     lift_read: list[LocationFact]
     lift_write: list[LocationFact]
 
@@ -939,10 +942,10 @@ def _exec(decl: ExecDecl | None) -> _Exec:
     """A grant's ``exec`` table as ``program()`` / ``validation()`` keywords; absent, the
     unjailed baseline."""
     if decl is None:
-        return _Exec(env=None, spawn=True, view=View.HOST, mount_read=[], mount_write=[], lift_read=[], lift_write=[])
+        return _Exec(env=None, spawn=True, view=View.HOST, mount_read=[], mount_write=[], devices=[], lift_read=[], lift_write=[])
     return _Exec(
         env=decl.env, spawn=decl.spawn, view=View(decl.view),
-        mount_read=_slot(decl.mount_read or []), mount_write=_slot(decl.mount_write or []),
+        mount_read=_slot(decl.mount_read or []), mount_write=_slot(decl.mount_write or []), devices=_slot(decl.devices or []),
         lift_read=_slot(decl.lift_read or []), lift_write=_slot(decl.lift_write or []),
     )
 
@@ -1040,7 +1043,7 @@ def from_data(data: object, where: str = "<policy>") -> Policy:
     try:
         system = SystemJail(
             view=View(sys_exec.view) if sys_exec is not None else View.HOST,
-            additions=Additions(parsed(sys_exec.mount_read), parsed(sys_exec.mount_write)) if sys_exec is not None else Additions(),
+            additions=Additions(parsed(sys_exec.mount_read), parsed(sys_exec.mount_write), parsed(sys_exec.devices)) if sys_exec is not None else Additions(),
             lifts=Lifts(parsed(sys_exec.lift_read), parsed(sys_exec.lift_write)) if sys_exec is not None else Lifts(),
         )
     except ValueError as e:
@@ -1146,12 +1149,13 @@ def _edited[R: Program | Validation](rule: R, x: EditExecDecl, where: str) -> R:
         view=view,
         mount_read=(*rule.mount_read, *_slot(x.mount_read or [])),
         mount_write=(*rule.mount_write, *_slot(x.mount_write or [])),
+        devices=(*rule.devices, *_slot(x.devices or [])),
         lift_read=(*rule.lift_read, *_slot(x.lift_read or [])),
         lift_write=(*rule.lift_write, *_slot(x.lift_write or [])),
     )
     widens = (
         (rule.view is View.POLICY and view is View.HOST) or (spawn and not rule.spawn)
-        or any((x.env, x.mount_read, x.mount_write, x.lift_read, x.lift_write))
+        or any((x.env, x.mount_read, x.mount_write, x.devices, x.lift_read, x.lift_write))
     )
     narrows = (rule.view is View.HOST and view is View.POLICY) or (rule.spawn and not spawn)
     how = " and ".join(w for w, on in (("widens", widens), ("narrows", narrows)) if on) or "changes nothing"

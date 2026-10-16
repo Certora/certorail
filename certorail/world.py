@@ -187,7 +187,7 @@ def load_world(path: pathlib.Path | None = None) -> World:
 # the policy against this machine's floor
 # ---------------------------------------------------------------------------------------------
 
-type GrantKind = Literal["read", "write", "mount-read", "mount-write"]
+type GrantKind = Literal["read", "write", "mount-read", "mount-write", "devices"]
 type FloorKind = Literal["never-write", "never-visible"]
 type LiftKind = Literal["lift-read", "lift-write"]
 
@@ -288,15 +288,16 @@ def _processes(policy: "Policy") -> list[_Process]:
     out = [_Process(
         None,
         _tagged("read", policy.read) + _tagged("mount-read", extra.read),
-        _tagged("write", policy.write) + _tagged("mount-write", extra.write),
+        _tagged("write", policy.write) + _tagged("mount-write", extra.write) + _tagged("devices", extra.device),
         lifts.read, lifts.write,
     )]
     for rule in (*policy.programs, *policy.validations):
-        if not (rule.mount_read or rule.mount_write or rule.lift_read or rule.lift_write):
+        if not (rule.mount_read or rule.mount_write or rule.devices or rule.lift_read or rule.lift_write):
             continue
         who = f"{' '.join(rule.leading_words)!r}" if isinstance(rule, Program) else f"validation {rule.name!r}"
         out.append(_Process(
-            who, _tagged("mount-read", rule.mount_read), _tagged("mount-write", rule.mount_write),
+            who, _tagged("mount-read", rule.mount_read),
+            _tagged("mount-write", rule.mount_write) + _tagged("devices", rule.devices),
             rule.lift_read, rule.lift_write,
         ))
     return out
@@ -319,7 +320,7 @@ def floor_findings(
 
     def meet(p: _Process, kind: GrantKind, grant: LocationFact, what: FloorKind, path: pathlib.Path) -> None:
         placed, guarded = anchored(grant, real_root), tree(path)
-        lifts = p.lift_write if what == "never-write" or kind in ("write", "mount-write") else (*p.lift_read, *p.lift_write)
+        lifts = p.lift_write if what == "never-write" or kind in ("write", "mount-write", "devices") else (*p.lift_read, *p.lift_write)
         if location_le(placed, guarded):
             if not lifted(placed, lifts):
                 conflicts.append(FloorConflict(kind, grant, what, path, p.who))

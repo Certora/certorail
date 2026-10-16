@@ -196,12 +196,13 @@ def _certify(jails: Sequence[tuple[str, Compiled]], checker: Checker | str) -> l
     ]
 
 
-# what decides a rule's jail: its media and exec table, its mounts, and its lifts
-type RuleJail = tuple[Jail, tuple[LocationFact, ...], tuple[LocationFact, ...], tuple[LocationFact, ...], tuple[LocationFact, ...]]
+# what decides a rule's jail: its media and exec table, its mounts and devices, and its lifts
+type RuleJail = tuple[Jail, tuple[LocationFact, ...], tuple[LocationFact, ...], tuple[LocationFact, ...],
+                      tuple[LocationFact, ...], tuple[LocationFact, ...]]
 
 
 def _jail_of(rule: "Program | Validation") -> RuleJail:
-    return rule.jail, rule.mount_read, rule.mount_write, rule.lift_read, rule.lift_write
+    return rule.jail, rule.mount_read, rule.mount_write, rule.devices, rule.lift_read, rule.lift_write
 
 
 def _spec(view: Serve, strict: bool) -> "ViewSpec":
