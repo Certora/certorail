@@ -207,7 +207,7 @@ def _jail_of(rule: "Program | Validation") -> RuleJail:
 def _spec(view: Serve, strict: bool) -> "ViewSpec":
     from certorail.viewdaemon import ViewSpec
 
-    return ViewSpec.holding(view.directory, view.layers, strict=strict)
+    return ViewSpec.holding(view.directory, view.layers, anchor=view.anchor, strict=strict)
 
 
 def _real(path: pathlib.Path) -> pathlib.Path:

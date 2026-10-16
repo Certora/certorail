@@ -71,6 +71,13 @@ def Plan.reasons (pl : Plan) : List String :=
              && (prefixes m.leads).all fun a => a == m.path || (!pl.grantsWriteAbove a && !pl.jail.belowLeaf a))).map fun m =>
     s!"the bind of {render m.path} leads to {render m.leads}, which something could replace during the run: "
       ++ "for a whole run a bind on the empty root leads only to a stable name no grant makes writable"
-  fresh ++ views ++ patterns ++ agreement ++ sits ++ alone ++ order ++ footed ++ stable
+  let daemons := (pl.views.filter fun v =>
+      !(prefixOf v.anchor v.dir && pl.facts.plain v.anchor && pl.facts.kind? v.anchor == some .directory
+        && pl.stability.fixed v.anchor
+        && (prefixes v.anchor).all fun a => a == v.anchor || !pl.grantsWriteAbove a)).map fun v =>
+    s!"the daemon of the view at {render v.dir} would hold {render v.anchor}, which is not a directory at or "
+      ++ "above it, reached without a link, that nothing replaces and no grant lets the jail write above: "
+      ++ "its hold keeps the object it captured, so it stands only at a fixed name"
+  fresh ++ views ++ patterns ++ agreement ++ sits ++ alone ++ order ++ footed ++ stable ++ daemons
 
 end Place

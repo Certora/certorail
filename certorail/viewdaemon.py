@@ -5,10 +5,12 @@ one mount, not one per call.
 
 The daemon is the Lean view (``fuse/fuseview-lean``; ``native.locate_view_daemon`` finds its
 binary), which decides every name by the placement checker's own ``stateFrom`` (``proofs/place``)
-and is jailed by bubblewrap with nothing but the directory it serves. This module is its
-supervisor: it makes the mount out here (``fusermount3``), hands the daemon the descriptor, and
-runs the lease protocol below, asking the daemon for its request counts each tick to know when it
-is idle.
+and is jailed by bubblewrap with nothing but the view's *anchor*: a directory nothing replaces, at
+or above the one it serves, which it reaches by name -- so that the host replacing the served
+directory (between runs, say) is seen, where a hold on the directory itself would keep serving
+the object it started on. This module is its supervisor: it makes the mount out here
+(``fusermount3``), hands the daemon the descriptor, and runs the lease protocol below, asking the
+daemon for its request counts each tick to know when it is idle.
 
 Layout, under ``$CERTORAIL_VIEWS_DIR``, else ``$XDG_RUNTIME_DIR/certorail/perm-mounts`` (a local
 tmpfs, per login: flock is only emulated on NFS), else the config directory's ``perm-mounts``::
@@ -111,22 +113,32 @@ def _layer(d: dict[str, Any]) -> ViewLayer:
 class ViewSpec:
     """What a view serves: *directory* (a real path, never under a link: the daemon opens it),
     the layers that decide every name below it, in order -- absolute regions, whatever directory
-    they lie in -- and whether it caches nothing (*strict*, ``world.toml``'s ``view-daemon``:
-    a name replaced from outside the jail is seen at once)."""
+    they lie in -- *anchor*, the directory the daemon's jail holds (the directory itself, or one
+    above it, that nothing replaces: the placer's choice from the stability model, which the
+    placement checker certifies), and whether it caches nothing (*strict*, ``world.toml``'s
+    ``view-daemon``: a name replaced from outside the jail is seen at once)."""
 
     directory: pathlib.Path
     layers: tuple[ViewLayer, ...]
+    anchor: pathlib.Path
     strict: bool = False
 
     @classmethod
-    def holding(cls, directory: pathlib.Path, layers: Sequence[Layer[Region]], *, strict: bool = False) -> "ViewSpec":
-        """The view of *directory* that holds *layers* (a ``place.Serve``'s)."""
-        return cls(directory, tuple(ViewLayer(layer.region, says(layer.effect)) for layer in layers), strict)
+    def holding(cls, directory: pathlib.Path, layers: Sequence[Layer[Region]], *, anchor: pathlib.Path,
+                strict: bool = False) -> "ViewSpec":
+        """The view of *directory* that holds *layers* (a ``place.Serve``'s), its daemon at *anchor*."""
+        return cls(directory, tuple(ViewLayer(layer.region, says(layer.effect)) for layer in layers), anchor, strict)
+
+    @property
+    def writable(self) -> bool:
+        """Can some layer grant a write? Else the daemon's hold on the anchor is read-only too."""
+        return any(layer.says is Access.WRITABLE for layer in self.layers)
 
     def document(self) -> str:
         body = {
             "format": FORMAT,
             "directory": str(self.directory),
+            "anchor": str(self.anchor),
             "layers": [_layer_document(layer) for layer in self.layers],
             "cache": "strict" if self.strict else "cached",
         }
@@ -142,7 +154,7 @@ class ViewSpec:
         if body.get("format") != FORMAT:
             raise ValueError(f"view.json format {body.get('format')!r}, expected {FORMAT}")
         return cls(pathlib.Path(body["directory"]), tuple(_layer(d) for d in body["layers"]),
-                   body.get("cache", "cached") == "strict")
+                   pathlib.Path(body["anchor"]), body.get("cache", "cached") == "strict")
 
 
 # ---------------------------------------------------------------------------------------------
@@ -303,7 +315,7 @@ def serve(keydir: pathlib.Path, idle: float) -> int:
     if isinstance(binary, str) or bwrap is None:
         print(f"certorail view {keydir.name}: cannot serve: {binary if isinstance(binary, str) else 'no bwrap'}", flush=True)
         return 1
-    command = native.view_command(binary, keydir / "view.json", spec.directory, bwrap)
+    command = native.view_command(binary, keydir / "view.json", spec.anchor, bwrap, writable=spec.writable)
     fd = native.mount(mnt)
     try:
         daemon = subprocess.Popen([*command, "--fd", str(fd), "/view.json"], pass_fds=(fd,),
@@ -320,7 +332,8 @@ def serve(keydir: pathlib.Path, idle: float) -> int:
         print(f"certorail view {keydir.name}: the daemon did not start (exit {daemon.returncode})", flush=True)
         return 1
     (keydir / "pid").write_text(f"{os.getpid()} {int(time.time())}\n")
-    print(f"certorail view {keydir.name}: serving {spec.directory} at {mnt} (pid {os.getpid()}, daemon {daemon.pid})", flush=True)
+    print(f"certorail view {keydir.name}: serving {spec.directory} at {mnt}, holding {spec.anchor} "
+          f"{'writable' if spec.writable else 'read-only'} (pid {os.getpid()}, daemon {daemon.pid})", flush=True)
 
     stop: dict[str, Any] = {"why": None, "lock": None}
 

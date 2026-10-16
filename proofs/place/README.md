@@ -37,7 +37,9 @@ Everything the model says about what a replacement does to a mount is a row of
 `scripts/probe_bind_semantics.py` (kernel 6.8, 2026-09-29):
 - a mount on a host name goes with its directory when the directory is renamed away, and detaches
   when the name is removed or renamed over -- host world and policy world alike;
-- a mount on the jail's own empty root (bubblewrap's tmpfs) stays; a bind there keeps its object;
+- a mount on the jail's own empty root (bubblewrap's tmpfs) stays; a bind there keeps its object --
+  the view daemon's own hold on the host included, which is why it holds a fixed name and reaches
+  its directory by name (obligation 7);
 - the jail sees the change at once;
 - a nested user and mount namespace cannot unmount a jail mount.
 
@@ -64,6 +66,14 @@ and there is no "accepted race".
    outside replaces (`holds`) that no grant makes writable, so it never goes stale.
 6. Mounts sit on what the facts say: sources exist, reached without a link, or are missing and
    skipped; aliases stand alone on the empty root; mounts come ancestors first.
+7. Every view's daemon stands at a fixed name: its jail holds the view's anchor -- a directory at
+   or above the view's own, reached without a link, that the stability model says nothing
+   replaces and that no grant lets the jail write above -- and reaches the view's directory by
+   name beneath it. The hold is a bind on the
+   daemon's own empty root, which keeps the object it captured (the measured row for binds on a
+   tmpfs root, applied to our own daemon): were it on the view's directory, the host replacing
+   that directory would leave the daemon serving the old object, for as long as it lives, which is
+   across runs.
 
 ## What is trusted
 

@@ -71,7 +71,7 @@ class TestBubblewrapPolicy(unittest.TestCase):
                          ["--bind-try", "/r", "/r"])
 
     def test_a_view_shows_an_executable_or_not(self) -> None:
-        view = Serve(P("/r"), ())
+        view = Serve(P("/r"), (), P("/r"))
         got = self.mounts(Served(view, Access.READ_ONLY), link=Link(P("/r"), P("/r/gradlew")), mountpoints={view: P("/run/v0")})
         self.assertEqual(got, ["--ro-bind", "/run/v0", "/r"])
 
@@ -80,7 +80,7 @@ class TestBubblewrapPolicy(unittest.TestCase):
         self.assertEqual(got, ["--ro-bind-try", "/tmp", "/tmp", "--bind-try", "/tmp/s", "/tmp/s"])
 
     def test_a_view_is_bound_from_its_mountpoint_and_a_bind_laid_back_over_it(self) -> None:
-        view = Serve(P("/r"), ())
+        view = Serve(P("/r"), (), P("/r"))
         got = self.mounts(Bind(P("/usr"), Access.READ_ONLY), Served(view, Access.WRITABLE), Bind(P("/r/src"), Access.READ_ONLY),
                           mountpoints={view: P("/run/v0")})
         self.assertEqual(got, ["--ro-bind-try", "/usr", "/usr", "--bind", "/run/v0", "/r", "--ro-bind-try", "/r/src", "/r/src"])

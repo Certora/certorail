@@ -93,7 +93,8 @@ def mount (j : Json) : Except String Mount := do
 def view (j : Json) : Except String View := do
   return {
     dir := ← path (← need "a view with no directory" (field j "directory"))
-    layers := ← list "layers" layer (← need "a view with no layers" (field j "layers")) }
+    layers := ← list "layers" layer (← need "a view with no layers" (field j "layers"))
+    anchor := ← path (← need "a view with no anchor" (field j "anchor")) }
 
 def base (j : Json) : Except String Base :=
   match asStr j with

@@ -23,6 +23,13 @@ obligations join `Check.lean`'s four:
 6. **Mounts sit on what the facts say.** A bind's source exists, as a file or a directory reached
    without a link, or is missing (and skipped); an alias stands alone; a view's mountpoint is a
    directory; the mounts come ancestors first.
+7. **Every view's daemon stands at a fixed name.** The daemon's jail holds the view's *anchor*, a
+   directory at or above the view's own, reached without a link, and the daemon reaches its
+   directory by name beneath it. That hold is a bind on the daemon's own empty root, which keeps
+   the object it captured (MEASURED, row 3): were the anchor replaced, the daemon would go on
+   serving the old object. So the anchor is a name nothing replaces (`Stability.fixed`, trusted),
+   and what the view shows at a name is what the host names there -- the view's clause of
+   `Run.Plan.content`.
 -/
 namespace Place
 
@@ -222,6 +229,19 @@ def Plan.aliasAlone (pl : Plan) (m : Mount) : Bool :=
 def Plan.sits (pl : Plan) : Bool :=
   pl.mounts.all pl.sitsOn && pl.mounts.all pl.aliasAlone && ordered pl.mounts
 
-def Plan.check (pl : Plan) : Bool := pl.jail.check && pl.sits && pl.footed && pl.rootBindsStable
+-- -- obligation 7: the daemons -----------------------------------------------------------------------
+
+/-- Every view's daemon stands at a fixed name: its anchor lies at or above its directory, is a
+directory reached without a link (per the facts), nothing replaces it (trusted), and no grant lets
+the jail write above it -- so the jail could not rename it even where the trust is only about the
+outside. -/
+def Plan.daemonsStand (pl : Plan) : Bool :=
+  pl.views.all fun v =>
+    prefixOf v.anchor v.dir && pl.facts.plain v.anchor && pl.facts.kind? v.anchor == some .directory
+      && pl.stability.fixed v.anchor
+      && (prefixes v.anchor).all fun a => a == v.anchor || !pl.grantsWriteAbove a
+
+def Plan.check (pl : Plan) : Bool :=
+  pl.jail.check && pl.sits && pl.footed && pl.rootBindsStable && pl.daemonsStand
 
 end Place

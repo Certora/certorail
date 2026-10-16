@@ -17,6 +17,9 @@ open Place
 
 def nothingStable : Stability := ⟨[], [], [], []⟩
 
+/-- The top-level directories: what a policy world's views stand on by default. -/
+def topsStable : Stability := ⟨[], [[]], [], []⟩
+
 /-- Directories, reached without a link. -/
 def dirs (ps : List Path) : Facts := ⟨ps.map (·, .directory), ps.map fun p => (p, p)⟩
 
@@ -34,13 +37,14 @@ def txt : Region := .pattern "txt" [["foo", "beep"], ["bar", "beep"]]
 def grants : List Layer :=
   [⟨.subtree ["foo"], .grant ro⟩, ⟨.subtree ["bar"], .grant ro⟩, ⟨txt, .restrict .hidden⟩]
 
-def viewOf (base : Base) (d : Path) (layers : List Layer) : View := ⟨d, viewLayers base d layers⟩
+/-- A view of *d*, its daemon standing at *d* itself. -/
+def viewOf (base : Base) (d : Path) (layers : List Layer) : View := ⟨d, viewLayers base d layers, d⟩
 
-/-- A view at each grant the pattern lies in. -/
-def corrected : Plan :=
+/-- A view at each grant the pattern lies in; the daemons stand at the top-level directories. -/
+def corrected (stability : Stability := topsStable) : Plan :=
   plan .empty grants [viewOf .empty ["foo"] grants, viewOf .empty ["bar"] grants]
     [⟨["foo"], .readOnly, .view 0 []⟩, ⟨["bar"], .readOnly, .view 1 []⟩]
-    (dirs [["foo"], ["bar"]])
+    (dirs [["foo"], ["bar"]]) (stability := stability)
 
 /-- Item 9: one view, of `/foo`; `/bar` is a plain bind, and shows the hidden files. -/
 def oneView : Plan :=
@@ -53,7 +57,7 @@ restriction narrows nothing, and needs no view. -/
 def bareTop : Plan :=
   plan .empty [⟨.subtree ["foo"], .grant ro⟩, ⟨txt, .restrict .hidden⟩]
     [viewOf .empty ["foo"] [⟨.subtree ["foo"], .grant ro⟩, ⟨txt, .restrict .hidden⟩]]
-    [⟨["foo"], .readOnly, .view 0 []⟩] (dirs [["foo"]])
+    [⟨["foo"], .readOnly, .view 0 []⟩] (dirs [["foo"]]) (stability := topsStable)
 
 def wrongState : Plan :=
   plan .empty [⟨.subtree ["foo"], .grant ro⟩] [] [⟨["foo"], .writable, .own⟩] (dirs [["foo"]])
@@ -115,7 +119,14 @@ def viewedProj : Plan :=
   let layers := [⟨.subtree proj, .grant rw⟩, ⟨.subtree ["proj", "a", "b"], .grant ro⟩]
   plan .empty layers [viewOf .empty proj layers]
     [⟨proj, .writable, .view 0 []⟩, ⟨["proj", "a", "b"], .readOnly, .own⟩]
-    (dirs [proj, ["proj", "a", "b"]])
+    (dirs [proj, ["proj", "a", "b"]]) (stability := topsStable)
+
+/-- A view whose daemon stands at a directory the facts say is a link: refused. -/
+def daemonOnLink : Plan :=
+  plan .empty grants [⟨["foo"], viewLayers .empty ["foo"] grants, ["foo"]⟩, viewOf .empty ["bar"] grants]
+    [⟨["foo"], .readOnly, .view 0 []⟩, ⟨["bar"], .readOnly, .view 1 []⟩]
+    ⟨[(["foo"], .directory), (["bar"], .directory)], [(["foo"], ["elsewhere"]), (["bar"], ["bar"])]⟩
+    (stability := topsStable)
 
 /-- A read-only bind nested in a writable one, a direct child: outside, a rename over it or of it
 detaches or moves it, and the name shows the writable bind (MEASURED, part 3). Refused. -/
@@ -186,6 +197,8 @@ def outOfOrder : Plan :=
 
 def cases : List (String × Plan × Bool) :=
   [("corrected: a view per grant around the pattern", corrected, true),
+   ("the same, nothing fixed for the daemons to stand on", corrected nothingStable, false),
+   ("a view whose daemon would stand on a link", daemonOnLink, false),
    ("item 9: one view for two tops", oneView, false),
    ("a restriction's top no grant reaches, left without a view", bareTop, true),
    ("writable bind of a read-only grant", wrongState, false),

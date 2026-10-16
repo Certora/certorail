@@ -139,7 +139,7 @@ class TestFlatten(unittest.TestCase):
         self.assertEqual(flatten(HostBase(False), items), (Mount(P("/w"), State.WRITABLE, Own()),))
 
     def test_a_bind_under_a_view_is_kept(self) -> None:
-        view = Serve(P("/r"), ())
+        view = Serve(P("/r"), (), P("/r"))
         items = (Served(view, Access.READ_ONLY), Bind(P("/r/src"), Access.READ_ONLY))
         mounts = flatten(EmptyBase(), items)
         self.assertEqual([m.path for m in mounts], [P("/r"), P("/r/src")])
@@ -151,7 +151,7 @@ class TestFlatten(unittest.TestCase):
         # flattened mounts give it
         paths = [P(p) for p in ("/a", "/a/b", "/a/b/c", "/a/d", "/e", "/e/f")]
         probes = [*paths, P("/a/b/c/z"), P("/a/x"), P("/q")]
-        view = Serve(P("/a/b"), ())
+        view = Serve(P("/a/b"), (), P("/a"))
         rng = random.Random(20260924)
         for _ in range(400):
             base = rng.choice([HostBase(True), HostBase(False), EmptyBase()])
@@ -557,6 +557,38 @@ class TestStability(unittest.TestCase):
         self.assertEqual(sorted(names.above(P("/home/u/.ssh/id"))), [P("/home"), P("/home/u/.ssh")])
         self.assertEqual(names.above(P("/home/u/.ssh")), [P("/home")])
         self.assertEqual(names.above(P("/opt")), [])
+
+
+class TestDaemonAnchors(unittest.TestCase):
+    """Where a policy-world view's daemon stands: the innermost fixed directory at or above the
+    view's, from which it reaches the view's directory by name -- so the host replacing that
+    directory is seen, not pinned."""
+
+    HOME = P("/home/u")
+    ROOT = P("/home/u/proj")
+    FS = FakeFS(dirs=("/home/u/proj/src", "/opt/data/v1"), files=("/home/u/proj/src/a.py",))
+
+    def placed(self, stable: Stable, read: list[str]) -> BwrapPlan | CompileError:
+        cat = program("cat", cwd=".", view=View.POLICY)
+        return place_bubblewrap(tool(Policy.allow(read=read, programs=[cat]), cat, self.ROOT, (), Floor(), stable), self.FS)
+
+    def test_a_project_view_stands_at_home_by_default(self) -> None:
+        (view,) = plan(self.placed(Stable.of(Selector.TOPS, Selector.HOME, home_at=self.HOME), ["src/**/<.*\\.py>"])).views
+        self.assertEqual((view.directory, view.anchor), (self.ROOT, self.HOME))
+
+    def test_a_declared_root_lets_it_stand_at_the_project(self) -> None:
+        stable = Stable.of(Selector.TOPS, Selector.HOME, Selector.ROOT, home_at=self.HOME)
+        (view,) = plan(self.placed(stable, ["src/**/<.*\\.py>"])).views
+        self.assertEqual((view.directory, view.anchor), (self.ROOT, self.ROOT))
+
+    def test_an_absolute_view_stands_at_its_top_level_directory(self) -> None:
+        (view,) = plan(self.placed(Stable.of(Selector.TOPS, home_at=self.HOME), ["/opt/data/<v[0-9]+>/**"])).views
+        self.assertEqual((view.directory, view.anchor), (P("/opt/data"), P("/opt")))
+
+    def test_nothing_stable_leaves_the_daemon_nowhere_to_stand(self) -> None:
+        reasons = refused(self.placed(Stable.nothing(), ["src/**/<.*\\.py>"]))
+        self.assertEqual(len(reasons), 1)
+        self.assertIn("whose daemon has no stable directory to stand on (world.toml: stable = nothing)", reasons[0])
 
 
 class TestHostWorldRedlines(unittest.TestCase):

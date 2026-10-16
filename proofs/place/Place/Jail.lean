@@ -33,9 +33,15 @@ structure Mount where
   source : Source
   deriving DecidableEq, Repr
 
+/-- A view: the directory it decides every name below, the layers it decides by, and *anchor*, the
+directory its daemon's jail holds -- *dir* itself, or a directory above it -- from which the daemon
+reaches *dir* by name (`Fuseview.View.anchor`). The daemon's hold is a bind on its own empty root,
+which keeps the object it captured (MEASURED); so for the view to show what the host names, the
+anchor must be a name nothing replaces (`Plan.daemonsStand`). -/
 structure View where
   dir : Path
   layers : List Layer
+  anchor : Path
   deriving DecidableEq, Repr
 
 inductive Base where

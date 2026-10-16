@@ -128,16 +128,19 @@ def mount(mnt: pathlib.Path) -> int:
 
 
 def view_command(binary: pathlib.Path, spec: pathlib.Path, tree: pathlib.Path, bwrap: str, *,
-                 throwaway: bool = False) -> list[str]:
-    """The jailed daemon, up to its own arguments: bubblewrap holding the served directory (at its
-    own path, so the daemon's checks of where an object is agree with the kernel's), the binary at
-    ``/daemon``, its specification at ``/view.json``, a ``/proc`` of its own (the checks ask it),
-    bubblewrap's minimal ``/dev``, and the loader and libraries a dynamic binary needs -- nothing
-    else of the host, no network, no environment. A bug in the daemon can then show or change
-    nothing but what it serves. *throwaway*: the served directory writable through an overlay
+                 writable: bool = True, throwaway: bool = False) -> list[str]:
+    """The jailed daemon, up to its own arguments: bubblewrap holding *tree* at its own path -- the
+    view's anchor, a directory nothing replaces, at or above the directory served, which the daemon
+    reaches by name beneath it (its checks of where an object is then agree with the kernel's, and
+    the host replacing the served directory is seen, not pinned: a bind on the jail's empty root
+    keeps the object it captured) -- read-only unless a layer grants a write (*writable*); the
+    binary at ``/daemon``, its specification at ``/view.json``, a ``/proc`` of its own (the checks
+    ask it), bubblewrap's minimal ``/dev``, and the loader and libraries a dynamic binary needs --
+    nothing else of the host, no network, no environment. A bug in the daemon can then show or
+    change nothing but what lies under the anchor. *throwaway*: *tree* writable through an overlay
     whose upper layer is a tmpfs in the jail (probes; needs bubblewrap 0.9)."""
     served = (["--overlay-src", str(tree), "--tmp-overlay", str(tree)] if throwaway
-              else ["--bind", str(tree), str(tree)])
+              else ["--bind" if writable else "--ro-bind", str(tree), str(tree)])
     return [
         bwrap,
         "--unshare-all",       # users, pids, network, ipc, uts, cgroups: its own of each

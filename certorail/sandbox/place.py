@@ -81,10 +81,15 @@ type Base = HostBase | EmptyBase
 @dataclass(frozen=True)
 class Serve:
     """A view of *directory*: everything under it is the daemon's, which holds *layers* by name
-    over nothing. The bubblewrap backend's one special op."""
+    over nothing. *anchor*: the directory the daemon's jail holds -- *directory* itself, or a
+    directory above it, that the stability model says nothing replaces -- from which it reaches
+    *directory* by name, so that the host replacing the directory is seen rather than pinned (the
+    daemon's hold is a bind on its own empty root, which keeps the object it captured). The
+    bubblewrap backend's one special op."""
 
     directory: pathlib.Path
     layers: tuple[Layer[Region], ...]
+    anchor: pathlib.Path
 
 
 @dataclass(frozen=True)
@@ -262,6 +267,19 @@ def _merge(wanted: Sequence[pathlib.Path]) -> list[pathlib.Path]:
     return [d for d in wanted if not any(o != d and within(d, o) for o in wanted)]
 
 
+def _stands(path: pathlib.Path, names: StableNames, facts: Facts) -> bool:
+    """A directory a daemon may hold: fixed, and a directory reached without a link."""
+    return names.fixed(path) and facts.kind(path) is Kind.DIRECTORY and _plain(path, facts)
+
+
+def _daemon_anchor(directory: pathlib.Path, names: StableNames, facts: Facts) -> pathlib.Path | None:
+    """Where the daemon of a view of *directory* stands: the innermost fixed directory at or above
+    it (``world.toml``'s ``stable``). Its jail holds that directory and reaches *directory* by name
+    beneath it, so the host replacing *directory* -- or anything between -- is seen; the anchor
+    itself is the one name trusted not to be. None: nothing fixed lies above *directory*."""
+    return next((a for a in (directory, *directory.parents) if _stands(a, names, facts)), None)
+
+
 # -- bubblewrap: the policy world ---------------------------------------------------------------
 
 
@@ -373,6 +391,16 @@ def _place_policy(grants: PolicyGrants, facts: Facts, view_unavailable: str | No
             break
         wanted.update(dict.fromkeys(nested))
         split |= nested
+    # each view's daemon stands at a fixed directory at or above the view's
+    anchors: dict[pathlib.Path, pathlib.Path] = {}
+    for directory in directories:
+        anchor = _daemon_anchor(directory, names, facts)
+        if anchor is None:
+            origin = next(l.origin for l in grants.layers if _overlaps(l.region, directory))
+            refusals.append(Refusal(origin, f"is held in a view of {directory}, whose daemon has no stable directory "
+                                            f"to stand on (world.toml: stable = {grants.stable.describe()})"))
+        else:
+            anchors[directory] = anchor
     if refusals:
         return CompileError(tuple(refusals))
 
@@ -389,7 +417,7 @@ def _place_policy(grants: PolicyGrants, facts: Facts, view_unavailable: str | No
         # the view must show, and what the view says below it the bind covers
         absorbed = tuple(layer for layer in grants.layers if _overlaps(layer.region, directory))
         writable = any(isinstance(layer.effect, Grant) and layer.effect.access is Access.WRITABLE for layer in absorbed)
-        items.append(Served(Serve(directory, absorbed), Access.WRITABLE if writable else Access.READ_ONLY))
+        items.append(Served(Serve(directory, absorbed, anchors[directory]), Access.WRITABLE if writable else Access.READ_ONLY))
         backs: dict[pathlib.Path, None] = {}
         for layer in grants.layers:
             if held_back(layer) and _bindable_back(grants, absorbed, directory, top_of(layer), facts):
@@ -472,7 +500,8 @@ def _place_host(grants: HostGrants, facts: Facts, view_unavailable: str | None) 
         absorbed = tuple(layer for layer in grants.layers if _overlaps(layer.region, directory))
         host = Layer(Subtree(directory), Grant(access), FromHost(directory))
         layers = (host, *absorbed)
-        items.append(Served(Serve(directory, layers), access))
+        # the view sits at a fixed directory already (``_anchored``): its daemon stands right there
+        items.append(Served(Serve(directory, layers, directory), access))
         for name in facts.children(directory):
             child = directory / name
             if (not any(_overlaps(layer.region, child) for layer in deciding)

@@ -94,14 +94,17 @@ def _layer(layer: Layer[Region]) -> dict[str, Any]:
 
 def stability(grants: Grants, facts: Recorded) -> dict[str, list[str]]:
     """The names the placement relies on nothing replacing while the jail lives -- the stability
-    model, trusted, not checked (``world.toml``'s ``stable``; ``sandbox.stable``). The top-level
-    names nothing replaces, the jail included: only root could on the host, and the policy world's
-    root is bubblewrap's read-only tmpfs. So are, in a host world, the model's other names: the
-    views of the redlines sit on them, mountpoints the jail cannot move. In a policy world those
-    others are names nothing *outside* the jail replaces, with the working directory, and the
-    stable grants (the toolchain, the interpreter) with everything below them; what the jail itself
-    may do to them, its mounts say, and the checker asks."""
+    model, trusted, not checked (``world.toml``'s ``stable``; ``sandbox.stable``). Its names are
+    what nothing replaces, the jail included -- the user's promise about this machine, which in
+    the host world keeps the redlines' views where they are and in both worlds keeps the view
+    daemons' holds where they are (``Plan.daemonsStand``: the checker still asks that no grant lets
+    the jail write above one). The top-level names are such by construction: only root could
+    replace them on the host, and the policy world's root is bubblewrap's read-only tmpfs. A
+    policy world adds what nothing *outside* the jail replaces for the run: the working directory,
+    and the stable grants (the toolchain, the interpreter) with everything below them; what the
+    jail itself may do to those, its mounts say, and the checker asks."""
     names = expand(grants.stable, grants.root, facts)
+    fixed = sorted(str(p) for p in names.names)
     children_of = sorted(str(p) for p in names.children_of)
     match grants:
         case PolicyGrants(layers=layers, workdir=workdir):
@@ -109,10 +112,9 @@ def stability(grants: Grants, facts: Recorded) -> dict[str, list[str]]:
                 str(layer.region.path) for layer in layers
                 if isinstance(layer.effect, Grant) and layer.effect.stable and isinstance(layer.region, Subtree)
             ]
-            kept = dict.fromkeys([*([] if workdir is None else [workdir]), *sorted(names.names)])
-            return {"names": [], "children-of": children_of, "kept": [str(p) for p in kept], "subtrees": stable}
+            return {"names": fixed, "children-of": children_of, "kept": [] if workdir is None else [str(workdir)], "subtrees": stable}
         case HostGrants():
-            return {"names": sorted(str(p) for p in names.names), "children-of": children_of, "kept": [], "subtrees": []}
+            return {"names": fixed, "children-of": children_of, "kept": [], "subtrees": []}
 
 
 def _source(path: pathlib.Path, source: Own | Through, views: Sequence[Serve], facts: Recorded) -> str | dict[str, Any]:
@@ -138,6 +140,10 @@ def document(grants: Grants, plan: BwrapPlan, facts: Recorded) -> dict[str, Any]
         {"path": str(m.path), "state": m.state.value, "source": _source(m.path, m.source, views, facts)}
         for m in flatten(plan.base, plan.items)
     ]
+    for v in views:
+        # the daemon's hold: asked here too, so that each spawn asks again
+        facts.kind(v.anchor)
+        facts.resolve(v.anchor)
     match plan.base:
         case HostBase(writable=writable):
             base = "host-writable" if writable else "host-read-only"
@@ -146,7 +152,8 @@ def document(grants: Grants, plan: BwrapPlan, facts: Recorded) -> dict[str, Any]
     return {
         "base": base,
         "layers": [_layer(layer) for layer in grants.layers],
-        "views": [{"directory": str(v.directory), "layers": [_layer(layer) for layer in v.layers]} for v in views],
+        "views": [{"directory": str(v.directory), "anchor": str(v.anchor), "layers": [_layer(layer) for layer in v.layers]}
+                  for v in views],
         "mounts": mounts,
         "lifetime": "exec" if grants.lifetime is Lifetime.EXEC else "run",
         "stability": stability(grants, facts),

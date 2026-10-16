@@ -59,8 +59,9 @@ class TestDocument(unittest.TestCase):
         facts = Recorded(self.FS)
         home = Stable.of(Selector.HOME, home_at=P("/home/u"))
         g = PolicyGrants((grant("/usr", stable=True), grant("/r/src")), Lifetime.RUN, PROCESS, P("/r"), workdir=P("/r"), stable=home)
-        # a policy world: nothing outside the jail replaces these; what the jail may do, its mounts say
-        self.assertEqual(stability(g, facts), {"names": [], "children-of": [], "kept": ["/r", "/home/u"], "subtrees": ["/usr"]})
+        # a policy world: the model's names nothing replaces (the daemons stand on them); the
+        # working directory, nothing outside the jail replaces for the run
+        self.assertEqual(stability(g, facts), {"names": ["/home/u"], "children-of": [], "kept": ["/r"], "subtrees": ["/usr"]})
         # the top-level names nothing replaces at all: the policy world's root is a read-only tmpfs
         tops = PolicyGrants(g.layers, Lifetime.RUN, PROCESS, P("/r"), workdir=P("/r"), stable=Stable.of(Selector.TOPS, home_at=P("/home/u")))
         self.assertEqual(stability(tops, facts), {"names": [], "children-of": ["/"], "kept": ["/r"], "subtrees": ["/usr"]})

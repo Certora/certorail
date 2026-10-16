@@ -164,9 +164,11 @@ def Plan.liveMounts (pl : Plan) (w : World) (i : Nat) : List Mount := pl.made.fi
 def Plan.jailAt (pl : Plan) (w : World) (i : Nat) : Jail := { pl.jail with mounts := pl.liveMounts w i }
 
 /-- The object the jail shows at *p* at step *i*: by name through the host's base; through a view,
-by name too, but only where the view decides the path present -- at an absent or hidden name a
-view shows nothing (what the daemon is CLAIMED to do, `Fuseview.View`: `ENOENT`, `EACCES`; not
-proved of it); what a bind captured, through a bind; nothing through the empty base. -/
+by name too -- the daemon holds a fixed name (`Plan.daemonsStand`) and reaches its directory by
+name beneath it, so it shows what the host names (`Fuseview.View.anchor`; CLAIMED of the daemon,
+not proved) -- but only where the view decides the path present: at an absent or hidden name a
+view shows nothing (`ENOENT`, `EACCES`; claimed likewise); what a bind captured, through a bind;
+nothing through the empty base. -/
 def Plan.content (M : Matcher) (pl : Plan) (w : World) (i : Nat) (p : Path) : Option Node :=
   match nearest (pl.liveMounts w i) p with
   | none =>
@@ -838,7 +840,7 @@ theorem run_sound {M : Matcher} {pl : Plan} {w : World} (hwf : WellFormed M pl.l
     (i : Nat) (p : Path) :
     Shows pl w i p ((pl.jailAt w i).built M p) (pl.jail.meaning M p) (pl.content M w i p) (pl.named w i p) := by
   simp only [Plan.check, Bool.and_eq_true] at hc
-  obtain ⟨⟨⟨hj, hsits⟩, hfooted⟩, hroot⟩ := hc
+  obtain ⟨⟨⟨⟨hj, hsits⟩, hfooted⟩, hroot⟩, _⟩ := hc
   have hstate := state_at (i := i) hwf hj hsits hk ht p
   rcases nearest_live (i := i) (p := p) hsits hk ht with ⟨hl, hn⟩ | ⟨m, hn, _, hl⟩ | ⟨m, v, hn, _, hl, hv, _⟩
   · -- no mount at or above p: the base

@@ -16,7 +16,7 @@ import unittest
 from collections.abc import Sequence
 from unittest import mock
 
-from certorail import viewdaemon
+from certorail import native, viewdaemon
 from certorail.childjail import View
 from certorail.locations import parse_location as loc
 from certorail.policy import Policy, Program, program
@@ -65,7 +65,7 @@ class TestAttach(unittest.TestCase):
         # attach must still get to its liveness probe and the lazy unmount
         views = pathlib.Path(tempfile.mkdtemp(prefix="certorail-views-"))
         self.addCleanup(shutil.rmtree, views, ignore_errors=True)
-        spec = ViewSpec(P("/r"), section(P("/r"), read=["src/**"]))
+        spec = ViewSpec(P("/r"), section(P("/r"), read=["src/**"]), P("/r"))
         (views / spec.key / "mnt").mkdir(parents=True)
         real_stat = pathlib.Path.stat
 
@@ -92,22 +92,38 @@ class TestViewSpec(unittest.TestCase):
             ViewLayer(Pattern(loc("/opt/data/<[a-z]+>/**"), P("/")), READ),
             ViewLayer(Subtree(P("/opt/tools")), READ), ViewLayer(Exactly(P("/opt/f")), WRITE),
             ViewLayer(Subtree(P("/opt/keys")), Narrowing.HIDDEN),
-        ))
+        ), P("/opt"))
         again = ViewSpec.parse(spec.document())
         self.assertEqual(again, spec)
         self.assertEqual(again.key, spec.key)
         # the order is the meaning, so it is part of the key
-        other = ViewSpec(P("/opt"), (spec.layers[1], spec.layers[0], *spec.layers[2:]))
+        other = ViewSpec(P("/opt"), (spec.layers[1], spec.layers[0], *spec.layers[2:]), P("/opt"))
         self.assertNotEqual(other.key, spec.key)
         self.assertEqual(len(spec.key), 32)
 
     def test_a_strict_view_is_another_view(self) -> None:
         # the cache mode is the daemon's to read from the document, and part of the key
-        lax, strict = ViewSpec(P("/r"), ()), ViewSpec(P("/r"), (), strict=True)
+        lax, strict = ViewSpec(P("/r"), (), P("/r")), ViewSpec(P("/r"), (), P("/r"), strict=True)
         self.assertNotEqual(lax.key, strict.key)
         self.assertIn('"cache":"strict"', strict.document())
         self.assertEqual(ViewSpec.parse(strict.document()), strict)
         self.assertEqual(ViewSpec.parse(lax.document()), lax)
+
+    def test_the_anchor_is_where_the_daemon_stands(self) -> None:
+        # the directory the daemon's jail holds is part of the key, and held read-only unless a
+        # layer grants a write
+        reads = (ViewLayer(Subtree(P("/home/u/proj/src")), READ),)
+        at_home = ViewSpec(P("/home/u/proj"), reads, P("/home/u"))
+        at_itself = ViewSpec(P("/home/u/proj"), reads, P("/home/u/proj"))
+        self.assertNotEqual(at_home.key, at_itself.key)
+        self.assertEqual(ViewSpec.parse(at_home.document()).anchor, P("/home/u"))
+        self.assertFalse(at_home.writable)
+        self.assertTrue(ViewSpec(P("/home/u/proj"), (*reads, ViewLayer(Subtree(P("/home/u/proj/out")), WRITE)), P("/home/u")).writable)
+        with mock.patch("certorail.native.loader_binds", return_value=[]):
+            held = native.view_command(P("/bin/daemon"), P("/view.json"), P("/home/u"), "bwrap", writable=False)
+            self.assertEqual(held[held.index("--ro-bind"):][:3], ["--ro-bind", "/home/u", "/home/u"])
+            held = native.view_command(P("/bin/daemon"), P("/view.json"), P("/home/u"), "bwrap", writable=True)
+            self.assertEqual(held[held.index("--bind"):][:3], ["--bind", "/home/u", "/home/u"])
 
     def test_a_view_holds_what_the_placer_gave_it_and_nothing_of_where_it_came_from(self) -> None:
         from certorail.sandbox.grants import Grant, Layer, Restriction
@@ -118,9 +134,9 @@ class TestViewSpec(unittest.TestCase):
 
         layers = (Layer(Subtree(P("/r/out")), Grant(WRITE, stable=True), Note()),
                   Layer(Subtree(P("/r/out/keep")), Restriction(Narrowing.NO_WRITE, sole=True), Note()))
-        self.assertEqual(ViewSpec.holding(P("/r"), layers),
-                         ViewSpec(P("/r"), (ViewLayer(Subtree(P("/r/out")), WRITE), ViewLayer(Subtree(P("/r/out/keep")), Narrowing.NO_WRITE))))
-        self.assertTrue(ViewSpec.holding(P("/r"), layers, strict=True).strict)
+        self.assertEqual(ViewSpec.holding(P("/r"), layers, anchor=P("/r")),
+                         ViewSpec(P("/r"), (ViewLayer(Subtree(P("/r/out")), WRITE), ViewLayer(Subtree(P("/r/out/keep")), Narrowing.NO_WRITE)), P("/r")))
+        self.assertTrue(ViewSpec.holding(P("/r"), layers, anchor=P("/r"), strict=True).strict)
 
     def test_a_jail_needs_a_view_where_a_bind_cannot_say_its_layers(self) -> None:
         root = P("/r")
@@ -133,8 +149,9 @@ class TestViewSpec(unittest.TestCase):
             return plan
 
         (view,) = placed("src/**/<.*\\.py>").views
-        self.assertEqual(ViewSpec.holding(view.directory, view.layers),
-                         ViewSpec(root, (ViewLayer(Pattern(loc("src/**/<.*\\.py>"), root), READ),)))
+        # the daemon stands at /r itself: a top-level directory, fixed by the default stability model
+        self.assertEqual(ViewSpec.holding(view.directory, view.layers, anchor=view.anchor),
+                         ViewSpec(root, (ViewLayer(Pattern(loc("src/**/<.*\\.py>"), root), READ),), root))
         self.assertEqual(placed("src/**").views, ())  # one exec, a plain grant: a bind
 
 
@@ -159,7 +176,7 @@ class TestDaemon(unittest.TestCase):
             "CERTORAIL_VIEWS_DIR": str(self.base / "views"), "CERTORAIL_VIEW_IDLE": "1",
         }))
         real = P(os.path.realpath(self.root))
-        self.spec = ViewSpec(real, section(real, read=["src/**/<.*\\.py>"], write=["out/**"], no_write=["out/**/.git"]))
+        self.spec = ViewSpec(real, section(real, read=["src/**/<.*\\.py>"], write=["out/**"], no_write=["out/**/.git"]), real)
         self.addCleanup(self.cleanup)
 
     def cleanup(self) -> None:
@@ -239,7 +256,7 @@ class TestDaemon(unittest.TestCase):
 
     def test_a_literal_directory_shows_its_names_not_their_contents(self) -> None:
         real = P(os.path.realpath(self.root))
-        spec = ViewSpec(real, section(real, read=["secrets", "src/**/<.*\\.py>"]))
+        spec = ViewSpec(real, section(real, read=["secrets", "src/**/<.*\\.py>"]), real)
         a = viewdaemon.attach(spec)
         try:
             self.assertEqual(os.listdir(a.mountpoint / "secrets"), ["key.pem"])
@@ -257,7 +274,7 @@ class TestDaemon(unittest.TestCase):
         (home / ".ssh" / "id_ed25519").write_text("PRIVATE\n")
         (home / "notes.txt").write_text("notes\n")
         spec = ViewSpec(home, (ViewLayer(Exactly(home), READ), ViewLayer(Subtree(home / "proj"), WRITE),
-                               ViewLayer(Subtree(home / ".ssh"), Narrowing.HIDDEN)))
+                               ViewLayer(Subtree(home / ".ssh"), Narrowing.HIDDEN)), home)
         a = viewdaemon.attach(spec)
         try:
             # the hidden name shows; everything at or below it is EACCES, never "not there"
@@ -278,7 +295,7 @@ class TestDaemon(unittest.TestCase):
     def test_a_directory_moves_under_the_narrow_rule(self) -> None:
         # cargo makes target by renaming a directory into place
         real = P(os.path.realpath(self.root))
-        spec = ViewSpec(real, section(real, read=["**"], write=["out/**"], no_write=["out/keep"]))
+        spec = ViewSpec(real, section(real, read=["**"], write=["out/**"], no_write=["out/keep"]), real)
         (self.root / "out" / "keep").mkdir()
         a = viewdaemon.attach(spec)
         try:
@@ -315,7 +332,7 @@ class TestDaemon(unittest.TestCase):
         # world.toml's view-daemon = "strict": no name cache, so a directory replaced from outside
         # the jail is the new one at the next request, not a second later
         real = P(os.path.realpath(self.root))
-        spec = ViewSpec(real, section(real, read=["**"]), strict=True)
+        spec = ViewSpec(real, section(real, read=["**"]), real, strict=True)
         a = viewdaemon.attach(spec)
         try:
             self.assertEqual(sorted(os.listdir(a.mountpoint / "src")), ["a.py", "a.txt", "pkg"])
