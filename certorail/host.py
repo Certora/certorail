@@ -461,6 +461,8 @@ _FORWARDED: dict[str, str] = {
     "policy": "install policies and ruleset packs; apply a ruleset; edit, list, verify",
     "view": "the FUSE view daemons: status, stop",
     "explore": "the policy as a navigable tree (a terminal UI)",
+    "trace": "record a run with strace and derive a rule's exec table from what it touched",
+    "author": "write rules in the rule language, with completions, and compile them to policy TOML",
 }
 _PARSED = ("run", "check", "describe")
 
@@ -515,6 +517,14 @@ def _forward(verb: str, rest: list[str]) -> int:
         from certorail.viewdaemon import main as view_main
 
         return view_main(rest)
+    if verb == "trace":
+        from certorail.trace.cli import main as trace_main
+
+        return trace_main(rest)
+    if verb == "author":
+        from certorail.author.cli import main as author_main
+
+        return author_main(rest)
     from certorail.explorer import main as explore_main
 
     return explore_main(rest)
